@@ -21,8 +21,8 @@
     }
   },
   "device_automation": {
-    "trigger": {
-      "turn_on_requested": "PC turn on requested"
+    "trigger_type": {
+      "turn_on_requested": "Device is requested to turn on"
     }
   }
 }

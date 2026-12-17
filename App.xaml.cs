@@ -28,13 +28,25 @@ public partial class App : Application
         if (!instance.WaitOne(0)) { if (!Environment.GetCommandLineArgs().Contains("--startup")) Tray.Wake(); Exit(); return; }
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
-        window.AppWindow.Closing += (_,e) => { e.Cancel=true; Hide(); };
-        tray = new Tray(WindowNative.GetWindowHandle(window),Show);
+        window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
+        tray = new Tray(WindowNative.GetWindowHandle(window),Show,()=>window.DispatcherQueue.TryEnqueue(Quit));
         cancel=new();
         var queue=window.DispatcherQueue;
         running=Task.Run(()=>bridge.Run(s=>queue.TryEnqueue(()=>status.Text=s),cancel.Token));
         timer.Tick += (_,_)=>Refresh();
         if (!Environment.GetCommandLineArgs().Contains("--startup")) Show();
+    }
+
+    bool quitting;
+    async void Quit()
+    {
+        if(quitting) return;
+        quitting=true;
+        timer.Stop();
+        tray.Dispose();
+        cancel?.Cancel();
+        await Task.WhenAny(running,Task.Delay(1500));
+        Exit();
     }
 
     void Show()
@@ -127,12 +139,7 @@ public partial class App : Application
             } catch {startup.IsChecked=!startup.IsChecked;status.Text="Cannot change startup settings.";}
         };
         var quit=new Button {Content="Quit DeskLink",HorizontalAlignment=HorizontalAlignment.Right};
-        quit.Click+=async (_,_)=>{
-            cancel?.Cancel();
-            await Task.WhenAny(running,Task.Delay(1500));
-            tray.Dispose();
-            Exit();
-        };
+        quit.Click+=(_,_)=>Quit();
         var footer=new Grid();
         footer.Children.Add(startup);
         footer.Children.Add(quit);

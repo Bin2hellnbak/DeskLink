@@ -143,6 +143,8 @@ triggers = dict(event=event, TURN_ON_EVENT="desklink_turn_on_requested")
 exec(trigger_code[trigger_code.index("async def async_get_triggers"):], triggers)
 config = asyncio.run(triggers["async_get_triggers"](player.hass,"device1"))[0]
 asyncio.run(triggers["async_attach_trigger"](player.hass,config,None,{}))
+labels = json.loads((folder / "translations/en.json").read_text(encoding="utf-8-sig"))
+assert labels["device_automation"]["trigger_type"][config["type"]] == "Device is requested to turn on"
 bound = event.async_attach_trigger.await_args.args[1]
 assert bound["event_type"] == "desklink_turn_on_requested" and bound["event_data"] == {"device_id":"device1"}
 print("Power, device trigger, offline startup, reconnect and auth error checks passed")
