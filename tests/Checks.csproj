@@ -9,7 +9,7 @@
 <ItemGroup>
 <PackageReference Include="NAudio.Wasapi" Version="2.2.1"/>
 <Compile Include="../SessionNames.cs"/><Compile Include="../WindowsDisplays.cs"/><Compile Include="../DisplayProfiles.cs"/><Compile Include="../ProfileCommand.cs"/><Compile Include="../Lighting.cs"/><Compile Include="../RgbDrivers.cs"/><Compile Include="../VendorLight.cs"/>
-<Compile Include="../Bridge.cs"/><Compile Include="../Media.cs"/><Compile Include="../Clip.cs"/><Compile Include="../Playback.cs"/><Compile Include="../Sessions.cs"/><Compile Include="../Outputs.cs"/><Compile Include="../SignIn.cs"/>
+<Compile Include="../ShutdownCountdown.cs"/><Compile Include="../Bridge.cs"/><Compile Include="../Media.cs"/><Compile Include="../Clip.cs"/><Compile Include="../Playback.cs"/><Compile Include="../Sessions.cs"/><Compile Include="../Outputs.cs"/><Compile Include="../SignIn.cs"/>
 <FrameworkReference Include="Microsoft.AspNetCore.App"/><PackageReference Include="Makaretu.Dns.Multicast.New" Version="0.38.0"/>
 <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0"/>
 </ItemGroup>

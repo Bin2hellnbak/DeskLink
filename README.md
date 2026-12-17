@@ -75,7 +75,11 @@ Update both the Windows app and the HACS integration to 2.7 or newer.
 
 ## PC power controls
 
-Use the existing DeskLink media player. Turning it **off** requests immediate, normal Windows shutdown through the paired API. Windows can prompt for unsaved work. **Stop** still stops playback only. Anyone with the pairing key and local access can request shutdown when Media player is enabled. Protect the key and review any existing automation that turns off groups of players.
+In the tray app, set **Shutdown delay (seconds)** to 1–300. The value is saved on this PC and applies to future requests. **Test notification** is a safe preview. When a request is pending, the same button cancels it. Repeated requests do not extend the timer. Exiting DeskLink, revoking access or switching off the Media player feature cancels a pending request.
+
+If Windows blocks notifications or DeskLink cannot post the warning, the request fails. Do Not Disturb can hide banners even when Windows accepts a notification. Check Notification Center or open DeskLink to cancel. DeskLink runs the timer itself and asks Windows to shut down without forcing apps to close.
+
+Use the existing DeskLink media player. Turning it **off** requests a normal Windows shutdown through the paired API. DeskLink posts a Windows notification with **Cancel shutdown** and **Shut down now**. If neither is selected, DeskLink requests shutdown after 10 seconds. Dismissing the notification leaves the timer running. Windows can prompt for unsaved work. **Stop** still stops playback only. Anyone with the pairing key and local access can request shutdown when Media player is enabled. Protect the key and review any existing automation that turns off groups of players.
 
 Turning it **on** while off sends a request inside Home Assistant. To handle it, open **Settings → Automations & scenes → Create automation**. Choose **Add trigger → Device**, select the DeskLink PC and choose **Device is requested to turn on**. Add your own action, such as Wake on LAN → Send magic packet, and save. Select the PC's network adapter MAC address in your action. DeskLink sends no wake packets.
 

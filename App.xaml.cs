@@ -33,6 +33,7 @@ public partial class App : Application
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
         tray = new Tray(WindowNative.GetWindowHandle(window),Show,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed);
+        bridge.Notice.Register(bridge.Countdown);
         cancel=new();
         var queue=window.DispatcherQueue;
         running=Task.WhenAll(
@@ -50,6 +51,8 @@ public partial class App : Application
     {
         if(quitting) return;
         quitting=true;
+        bridge.Countdown.Cancel(close:true);
+        bridge.Notice.Close();
         timer.Stop();
         tray.Dispose();
         cancel?.Cancel();
@@ -77,6 +80,7 @@ public partial class App : Application
     void Refresh()
     {
         refreshProfiles?.Invoke();
+        refreshShutdown?.Invoke();
         foreach(var row in rgbRows) row.label.Text=row.light.Status;
         try
         {
@@ -87,6 +91,7 @@ public partial class App : Application
         catch { summary.Text="Settings unavailable"; }
     }
 
+    Action? refreshShutdown;
     UIElement Panel()
     {
         var stack=new StackPanel {Spacing=14,Margin=new Thickness(24,16,24,20)};
@@ -149,6 +154,41 @@ public partial class App : Application
             } catch { toggle.IsOn=Media.Enabled;status.Text="Could not save media settings."; }
         };
         stack.Children.Add(player);
+        var power=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
+        power.ColumnDefinitions.Add(new());
+        power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        var delay=new NumberBox {Minimum=1,Maximum=ShutdownCountdown.Maximum,SmallChange=1,
+            SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact,Width=90,Value=bridge.Countdown.Seconds};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delay,"Shutdown delay in seconds");
+        var test=new Button {Content="Test notification",Margin=new Thickness(10,0,0,0)};
+        ToolTipService.SetToolTip(test,"Preview the buttons safely or cancel a pending shutdown");
+        var delayText=new TextBlock {Text="Shutdown delay (seconds)",VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
+        Grid.SetColumn(delay,1);
+        Grid.SetColumn(test,2);
+        power.Children.Add(delayText);
+        power.Children.Add(delay);
+        power.Children.Add(test);
+        refreshShutdown=()=>{
+            bool pending=bridge.Countdown.Pending;
+            power.Visibility=Media.Enabled || pending ? Visibility.Visible : Visibility.Collapsed;
+            delay.IsEnabled=!pending;
+            test.Content=pending ? "Cancel shutdown" : "Test notification";
+        };
+        delay.ValueChanged+=(_,args)=>{
+            try {
+                if(double.IsFinite(args.NewValue)) bridge.Countdown.Save((int)Math.Round(args.NewValue));
+            } catch {status.Text="Could not save the shutdown delay.";}
+            if(delay.Value!=bridge.Countdown.Seconds) delay.Value=bridge.Countdown.Seconds;
+        };
+        test.Click+=(_,_)=>{
+            if(bridge.Countdown.Pending) bridge.Countdown.Cancel();
+            else if(!bridge.Countdown.Request(()=>true,test:true))
+                status.Text="Check Windows notification settings for DeskLink.";
+            refreshShutdown();
+        };
+        toggle.Toggled+=(_,_)=>refreshShutdown();
+        stack.Children.Add(power);
         stack.Children.Add(ProfilePanel());
         stack.Children.Add(new TextBlock {Text="Home Assistant",Style=(Style)Resources["SubtitleTextBlockStyle"]});
         stack.Children.Add(status);

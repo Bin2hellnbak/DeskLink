@@ -47,6 +47,8 @@ class Api:
             ) as response:
                 if response.status == 401:
                     raise AccessDenied("Pair DeskLink again")
+                if response.status == 409 and path == "media/shutdown":
+                    raise HomeAssistantError("Shutdown was not scheduled. Check DeskLink notifications in Windows and close any notification preview.")
                 if response.status == 409 and path == "display/profile":
                     raise HomeAssistantError("Could not apply display profile. Check connected monitors and the saved layout in DeskLink.")
                 if response.status == 409 and path == "icue":

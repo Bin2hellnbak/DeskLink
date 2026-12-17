@@ -49,7 +49,18 @@ sealed class Bridge
     volatile string token="";
     string fingerprint="";
     public string PairingKey=>token.Length==0 ? "" : fingerprint+"."+token;
-    public void Revoke()=>token=Token(true);
+    public void Revoke()
+    {
+        token=Token(true);
+        Countdown.Cancel();
+    }
+    public ShutdownCountdown Countdown {get;}
+#if TESTING
+    public string? TestNotification;
+    public int ShutdownRequests;
+#else
+    public readonly ShutdownNotice Notice=new();
+#endif
     readonly SemaphoreSlim gate=new(1);
     readonly Media media=new();
     public VendorLight Corsair {get;}
@@ -57,6 +68,11 @@ sealed class Bridge
     public DisplayProfiles Profiles {get;}
     public Bridge()
     {
+#if TESTING
+        Countdown=new(Folder,(id,_,_)=>{TestNotification=id;return true;},_=>TestNotification=null,()=>ShutdownRequests++);
+#else
+        Countdown=new(Folder,Notice.Show,Notice.Remove,Notice.Shutdown);
+#endif
         Profiles=new(Folder,media.Signal);
         Corsair=new(Path.Combine(Folder,"icue.enabled"),new Icue(),media.Signal);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal);
@@ -92,11 +108,7 @@ sealed class Bridge
             cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
     }
 
-    // No shell, caller-supplied arguments, force-close flag or scheduled shutdown.
-#if TESTING
-    internal int ShutdownRequests { get; private set; }
-#endif
-    async Task Shutdown(HttpContext ctx)
+    async Task Shutdown(HttpContext ctx,string credential)
     {
         var req=ctx.Request;
         if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
@@ -112,20 +124,7 @@ sealed class Bridge
         }
         if(!Media.Enabled) {ctx.Response.StatusCode=404;return;}
         ctx.RequestAborted.ThrowIfCancellationRequested();
-#if TESTING
-        ShutdownRequests++;
-#else
-        var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"shutdown.exe"))
-        {
-            UseShellExecute=false, CreateNoWindow=true,
-            ArgumentList={ "/s", "/t", "0" }
-        };
-        using var process=System.Diagnostics.Process.Start(start);
-        if(process==null) {ctx.Response.StatusCode=503;return;}
-        await process.WaitForExitAsync();
-        if(process.ExitCode!=0) {ctx.Response.StatusCode=409;return;}
-#endif
-        ctx.Response.StatusCode=204;
+        ctx.Response.StatusCode=Countdown.Request(()=>Media.Enabled && credential==token) ? 204 : 409;
     }
 
     readonly SemaphoreSlim uploads=new(1);
@@ -134,7 +133,7 @@ sealed class Bridge
         await gate.WaitAsync();
         try
         {
-            if(!Media.Enabled) media.Dispose();
+            if(!Media.Enabled) { Countdown.Cancel(); media.Dispose(); }
             media.Signal();
         }
         finally {gate.Release();}
@@ -245,7 +244,7 @@ sealed class Bridge
                 ctx.Response.StatusCode=await media.Transport(json.RootElement) ? 204 : 409;
             }
             else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
-                await Shutdown(ctx);
+                await Shutdown(ctx,credential);
             else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
                 && action.Value is "/play" or "/pause" or "/play_pause" or "/previous" or "/next" or "/stop"
                     or "/mode" or "/session" or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")

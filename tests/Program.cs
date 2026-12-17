@@ -129,7 +129,24 @@ try {
     Check(await ShutdownRequest("""{"confirm":false}""")==400);
     Check(await ShutdownRequest("""{"confirm":true,"force":true}""")==400);
     Check(api.ShutdownRequests==0);
-    Check(await ShutdownRequest(confirmShutdown)==204 && api.ShutdownRequests==1);
+    Check(await ShutdownRequest(confirmShutdown)==204 && api.ShutdownRequests==0 && api.Countdown.Pending);
+    var first=api.TestNotification;
+    Check(first!=null && await ShutdownRequest(confirmShutdown)==204 && api.TestNotification==first);
+    api.Countdown.Respond("cancel="+first);
+    Check(!api.Countdown.Pending && api.ShutdownRequests==0);
+    Check(await ShutdownRequest(confirmShutdown)==204);
+    api.Countdown.Respond("now="+first);
+    Check(api.Countdown.Pending && api.ShutdownRequests==0);
+    var second=api.TestNotification;
+    api.Countdown.Respond("now="+second);
+    api.Countdown.Respond("now="+second);
+    Check(!api.Countdown.Pending && api.ShutdownRequests==1);
+    Check(await ShutdownRequest(confirmShutdown)==204);
+    Media.Enabled=false;
+    await api.MediaChanged();
+    Check(!api.Countdown.Pending);
+    Media.Enabled=true;
+    await ShutdownChecks.Run();
     Console.WriteLine("Simulated shutdown: authorization, media toggle, validation and dispatch passed");
     async Task<int> SendValue(string action,object value) {
         using var content=new StringContent(JsonSerializer.Serialize(new {value}),System.Text.Encoding.UTF8,"application/json");
@@ -277,7 +294,11 @@ try {
         await vendor.Enable(false);
         Check(await InvalidRgb(name)==404);
     }
+    Media.Enabled=true;
+    Check(await ShutdownRequest(confirmShutdown)==204 && api.Countdown.Pending);
     api.Revoke();
+    Check(!api.Countdown.Pending && api.ShutdownRequests==1);
+    Media.Enabled=false;
     Check((int)(await client.GetAsync("state")).StatusCode==401);
     Console.WriteLine("HTTPS, pin, auth, control, metrics and revocation passed");
 } finally {
