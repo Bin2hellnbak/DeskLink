@@ -1,0 +1,30 @@
+# DeskLink
+
+A WinUI 3 tray app and one local Home Assistant integration. No broker, cloud account or manual IP entry.
+
+## Connect
+
+1. On Windows 11 x64, build from source using the command below and launch bin/Desktop/DeskLink.exe. If using a prebuilt archive, extract it and keep its contents together. Windows App Runtime 2 is required. The .NET runtime is included. The tray icon opens the window. Closing hides it. Select **Start silently at sign-in** to enable per-user startup.
+2. In Home Assistant, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
+3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
+4. Switch **Media player** on to share playback state, title, artist and album and allow supported transport commands. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
+
+Use a trusted LAN. Both devices must share an IPv4 subnet with multicast enabled. If discovery fails, check guest isolation, VPNs and host firewalls. The Windows executable needs incoming mDNS (UDP 5353) and HTTPS (TCP 48526) on the trusted network. Scope firewall access to the local subnet and private profile. Never forward these ports to the Internet. DeskLink does not edit firewall policy. Network changes are checked every 30 seconds.
+
+## Entities
+
+- CPU usage between samples, physical memory usage and uptime since boot. Home Assistant polls all state together every five seconds.
+- Dynamic Lighting toggles the Windows feature. Off may return LEDs to firmware control. Brightness maps to 0–100. RGB selects solid colour and disables accent sync. Commands update corresponding settings across saved device profiles. The adapter uses undocumented HKCU Software/Microsoft/Lighting values and broadcasts WM_SETTINGCHANGE. Reported values describe Windows settings. Physical output depends on drivers and app overrides. Restore accent sync or effects in Windows Settings.
+- Media player follows the active Windows system media session. Play, pause, previous and next depend on the application. There is no streaming or application launching.
+
+## Security and maintenance
+
+Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features. Use Revoke access if compromised.
+
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state and POST to /v1/light or /v1/media/{play,pause,previous,next}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+
+    dotnet publish -c Release -r win-x64 --self-contained true -o bin/Desktop
+    dotnet run --project tests
+    python tests/check_player.py
+
+Tests need the app closed to use its port. They use temporary credentials and isolated lighting settings. The Python checks use stand-ins for Home Assistant. To remove DeskLink, disable startup, revoke access, quit the app, remove its Home Assistant entry and delete the installation and local data folders.
