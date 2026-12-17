@@ -13,11 +13,21 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 1. On Windows 11 x64, build from source using the command below and launch bin/Desktop/DeskLink.exe. If using a prebuilt archive, extract it and keep its contents together. Windows App Runtime 2 is required. The .NET runtime is included. The tray icon opens the window. Closing hides it. Select **Start silently at sign-in** to enable per-user startup.
 2. If you installed with HACS, skip to step 3. For manual installation, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
 3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
-4. Switch **Media player** on to share playback state, title, artist, album, artwork, position, duration, shuffle and repeat status and share active audio output names and control the default output, volume and playback. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
+4. Switch **Media player** on to share playback state, title, artist, album, artwork, position, duration, shuffle and repeat status and share active audio output names and control the default output, volume, playback and PC shutdown. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
 
 Use a trusted LAN. Both devices must share an IPv4 subnet with multicast enabled. If discovery fails, check guest isolation, VPNs and host firewalls. The Windows executable needs incoming mDNS (UDP 5353) and HTTPS (TCP 48526) on the trusted network. Scope firewall access to the local subnet and private profile. Never forward these ports to the Internet. DeskLink does not edit firewall policy. Network changes are checked every 30 seconds.
 
-## Updating to 2.2
+## PC power controls
+
+Use the existing DeskLink media player. Turning it **off** requests immediate, normal Windows shutdown through the paired API. Windows can prompt for unsaved work. **Stop** still stops playback only. Anyone with the pairing key and local access can request shutdown when Media player is enabled. Protect the key and review any existing automation that turns off groups of players.
+
+Turning it **on** while off sends a request inside Home Assistant. To handle it, open **Settings → Automations & scenes → Create automation**. Choose **Add trigger → Device**, select the DeskLink PC and choose **PC turn on requested**. Add your own action, such as Wake on LAN → Send magic packet, and save. Select the PC's network adapter MAC address in your action. DeskLink sends no wake packets.
+
+Alternatively, use an event trigger with event type `desklink_turn_on_requested`. Filter on `entity_id` (your media player) or `device_id` (your DeskLink device). Choose one trigger method to avoid duplicate requests.
+
+When the paired PC stops responding, the player shows **Off** and still accepts a turn-on request, even after Home Assistant restarts. It returns to idle or playback when DeskLink responds again. Sleep, signing out, closing DeskLink or a network outage can also look like Off. DeskLink runs at Windows sign-in, so the PC may be awake before the player comes back online. Authentication and certificate failures are treated as errors. Turning off the Windows Media player sharing toggle disables the entity and power controls.
+
+## Updating to 2.3
 
 Update both the Windows app and the Home Assistant integration. Download the latest DeskLink version in HACS (or redownload main), then restart Home Assistant. Existing pairings are preserved.
 
@@ -29,9 +39,9 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 ## Security and maintenance
 
-Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features. Use Revoke access if compromised.
+Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     dotnet publish -c Release -r win-x64 --self-contained true -o bin/Desktop
     dotnet run --project tests

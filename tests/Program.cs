@@ -47,6 +47,15 @@ try {
     var handler=new HttpClientHandler {UseProxy=false,ServerCertificateCustomValidationCallback=(_,cert,_,_)=>cert!.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)==pair[0]};
     using var client=new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:48527/v1/")};
     Check((int)(await client.GetAsync("state")).StatusCode==401);
+    async Task<int> ShutdownRequest(string payload)
+    {
+        using var content=new StringContent(payload,System.Text.Encoding.UTF8,"application/json");
+        using var result=await client.PostAsync("media/shutdown",content);
+        return (int)result.StatusCode;
+    }
+    const string confirmShutdown="""{"confirm":true}""";
+    Check(await ShutdownRequest(confirmShutdown)==401);
+    Check(api.ShutdownRequests==0);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
     using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);
     foreach(var name in new[]{"AmbientLightingEnabled","Brightness","Color","UseSystemAccentColor","EffectType"})
@@ -61,10 +70,19 @@ try {
     Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
     Check(state.GetProperty("memory").GetInt32()>0 && state.GetProperty("cpu").GetDouble()>=0);
     Media.Enabled=false;
+    Check(await ShutdownRequest(confirmShutdown)==404);
     Check((int)(await client.PostAsync("media/up",null)).StatusCode==404);
     Check((int)(await client.GetAsync("media/artwork?id=test")).StatusCode==404);
     Check((int)(await client.PostAsync("media/source",null)).StatusCode==404);
     Media.Enabled=true;
+    Check((int)(await client.GetAsync("media/shutdown")).StatusCode==404);
+    Check((int)(await client.PostAsync("media/shutdown",null)).StatusCode==415);
+    Check(await ShutdownRequest("{}")==400);
+    Check(await ShutdownRequest("""{"confirm":false}""")==400);
+    Check(await ShutdownRequest("""{"confirm":true,"force":true}""")==400);
+    Check(api.ShutdownRequests==0);
+    Check(await ShutdownRequest(confirmShutdown)==204 && api.ShutdownRequests==1);
+    Console.WriteLine("Simulated shutdown: authorization, media toggle, validation and dispatch passed");
     async Task<int> SendValue(string action,object value) {
         using var content=new StringContent(JsonSerializer.Serialize(new {value}),System.Text.Encoding.UTF8,"application/json");
         using var response=await client.PostAsync("media/"+action,content);

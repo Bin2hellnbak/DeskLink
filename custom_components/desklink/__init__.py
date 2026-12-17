@@ -6,13 +6,19 @@ import aiohttp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
+TURN_ON_EVENT = "desklink_turn_on_requested"
 PLATFORMS = ["sensor", "light", "media_player"]
 
 
 class Offline(HomeAssistantError):
     """Local connection failed."""
+
+
+class Unreachable(Offline):
+    """No network response from DeskLink."""
 
 
 class AccessDenied(Offline):
@@ -45,7 +51,11 @@ class Api:
                         raise Offline("Invalid artwork")
                     return await response.read(), response.content_type
                 return await response.json()
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        except (aiohttp.ServerFingerprintMismatch, aiohttp.ClientSSLError) as exc:
+            raise AccessDenied("DeskLink certificate verification failed") from exc
+        except (aiohttp.ClientConnectionError, TimeoutError) as exc:
+            raise Unreachable("DeskLink did not respond") from exc
+        except (aiohttp.ClientError, ValueError) as exc:
             raise Offline("Cannot reach DeskLink securely") from exc
 
 
@@ -56,15 +66,30 @@ class Coordinator(DataUpdateCoordinator):
                          always_update=False)
         self.api = Api(hass, entry.data)
         self.uid = entry.unique_id
+        self.preference = Store(hass, 1, f"desklink.{entry.entry_id}")
+        self.media_enabled = True
         self.device = DeviceInfo(identifiers={("desklink", self.uid)}, name=entry.title,
                                  manufacturer="DeskLink", model="Windows PC")
 
+    async def _async_setup(self):
+        saved = await self.preference.async_load()
+        self.media_enabled = saved.get("enabled", True) if saved else True
+
     async def _async_update_data(self):
         try:
-            return await self.api.request("state")
+            state = await self.api.request("state")
+        except Unreachable:
+            # A successful offline snapshot keeps the player and its device trigger
+            # registered even if HA starts before Windows. Other entities lack data.
+            return {"media": {"state": "off"} if self.media_enabled else None}
         except Offline as exc:
             raise UpdateFailed(str(exc)) from exc
 
+        enabled = state.get("shutdown", state.get("media") is not None)
+        if enabled != self.media_enabled:
+            self.media_enabled = enabled
+            await self.preference.async_save({"enabled": enabled})
+        return state
 
 class DeskEntity(CoordinatorEntity):
     _attr_has_entity_name = True
@@ -104,3 +129,7 @@ async def _reload(hass, entry):
 
 async def async_unload_entry(hass, entry):
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass, entry):
+    await Store(hass, 1, f"desklink.{entry.entry_id}").async_remove()

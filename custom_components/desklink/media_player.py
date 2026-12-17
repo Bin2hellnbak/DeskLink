@@ -3,7 +3,7 @@ from datetime import datetime
 from homeassistant.components.media_player import (
     MediaPlayerEntity, MediaPlayerEntityFeature as Feature, MediaPlayerState as State,
 )
-from . import DeskEntity, Offline
+from . import DeskEntity, Offline, TURN_ON_EVENT
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -30,6 +30,9 @@ class Player(DeskEntity, MediaPlayerEntity):
     @property
     def supported_features(self):
         flags = Feature(0)
+        # Home Assistant requires both flags for media_player.toggle.
+        if self.state == State.OFF or self.coordinator.data.get("shutdown"):
+            flags |= Feature.TURN_ON | Feature.TURN_OFF
         if self.source_list:
             flags |= Feature.SELECT_SOURCE
         if self.volume_level is not None:
@@ -51,8 +54,22 @@ class Player(DeskEntity, MediaPlayerEntity):
     def source(self):
         return (self.value or {}).get("source")
 
+    async def async_turn_on(self):
+        # Runs entirely in HA. No call to the powered-down PC.
+        if not self.available or self.state != State.OFF:
+            return
+        data = {"entity_id": self.entity_id}
+        if self.registry_entry and self.registry_entry.device_id:
+            data["device_id"] = self.registry_entry.device_id
+        self.hass.bus.async_fire(TURN_ON_EVENT, data, context=self._context)
+
+    async def async_turn_off(self):
+        if self.available and self.coordinator.data.get("shutdown"):
+            await self.send("media/shutdown", {"confirm": True})
+
     async def async_select_source(self, source):
         await self.send("media/source", {"value": source})
+
     async def async_media_play(self):
         await self.send("media/play", {})
 

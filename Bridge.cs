@@ -78,8 +78,44 @@ sealed class Bridge
             catch { }
         }
         else media.Dispose();
-        return Results.Json(new {name=Environment.MachineName,light,media=Media.Enabled?player:null,
+        return Results.Json(new {name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
             cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
+    }
+
+    // No shell, caller-supplied arguments, force-close flag or scheduled shutdown.
+#if TESTING
+    internal int ShutdownRequests { get; private set; }
+#endif
+    async Task Shutdown(HttpContext ctx)
+    {
+        var req=ctx.Request;
+        if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        deadline.CancelAfter(3000);
+        using var json=await JsonDocument.ParseAsync(req.Body,new(){MaxDepth=1},deadline.Token);
+        var obj=json.RootElement;
+        if(obj.ValueKind!=JsonValueKind.Object || obj.EnumerateObject().Count()!=1 ||
+           !obj.TryGetProperty("confirm",out var confirm) || confirm.ValueKind!=JsonValueKind.True)
+        {
+            ctx.Response.StatusCode=400;
+            return;
+        }
+        if(!Media.Enabled) {ctx.Response.StatusCode=404;return;}
+        ctx.RequestAborted.ThrowIfCancellationRequested();
+#if TESTING
+        ShutdownRequests++;
+#else
+        var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"shutdown.exe"))
+        {
+            UseShellExecute=false, CreateNoWindow=true,
+            ArgumentList={ "/s", "/t", "0" }
+        };
+        using var process=System.Diagnostics.Process.Start(start);
+        if(process==null) {ctx.Response.StatusCode=503;return;}
+        await process.WaitForExitAsync();
+        if(process.ExitCode!=0) {ctx.Response.StatusCode=409;return;}
+#endif
+        ctx.Response.StatusCode=204;
     }
 
     async Task Handle(HttpContext ctx)
@@ -108,6 +144,8 @@ sealed class Bridge
                 if(image is { } img) await Results.Bytes(img.bytes,img.mime).ExecuteAsync(ctx);
                 else ctx.Response.StatusCode=404;
             }
+            else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
+                await Shutdown(ctx);
             else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
                 && action.Value is "/play" or "/pause" or "/previous" or "/next" or "/stop"
                     or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
