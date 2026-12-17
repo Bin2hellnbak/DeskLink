@@ -9,6 +9,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class SessionPicker(DeskEntity, SelectEntity):
+    _attr_entity_registry_enabled_default = False
     _attr_icon = "mdi:application-play"
 
     @property

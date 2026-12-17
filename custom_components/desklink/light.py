@@ -1,24 +1,44 @@
+"""One PC RGB entity per paired DeskLink PC."""
+import asyncio
+
 from homeassistant.components.light import LightEntity, ColorMode, LightEntityFeature
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+
 from . import DeskEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
-    async_add_entities([Lighting(coordinator, "light", "Dynamic Lighting")])
-    remaining = {"icue": "Corsair iCUE", "chroma": "Razer Chroma"}
-
-    def discover():
-        for key in list(remaining):
-            if coordinator.data.get(key) is not None:
-                async_add_entities([VendorLighting(coordinator, key, remaining.pop(key))])
-
-    discover()
-    entry.async_on_unload(coordinator.async_add_listener(discover))
+    # Retain the original Dynamic Lighting unique ID and any user customizations.
+    registry = er.async_get(hass)
+    obsolete = {f"{coordinator.uid}_icue", f"{coordinator.uid}_chroma"}
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if (item.platform == "desklink" and item.entity_id.startswith("light.")
+                and item.unique_id in obsolete):
+            registry.async_remove(item.entity_id)
+    async_add_entities([Lighting(coordinator, "light", "PC RGB")])
 
 
 class Lighting(DeskEntity, LightEntity):
     _attr_supported_color_modes = {ColorMode.RGB}
     _attr_color_mode = ColorMode.RGB
+    _names = {"icue": "Corsair iCUE", "chroma": "Razer Chroma", "light": "Dynamic Lighting"}
+
+    @property
+    def targets(self):
+        return {key: self.coordinator.data[key] for key in self._names
+                if self.coordinator.data.get(key) is not None}
+
+    @property
+    def value(self):
+        # Prefer an active SDK colour, then Windows. Keep a colour while off.
+        values = list(self.targets.values())
+        for field in ("enabled", "controlled"):
+            for item in values:
+                if item.get(field):
+                    return item
+        return self.coordinator.data.get("light") or (values[0] if values else None)
 
     @property
     def is_on(self):
@@ -30,30 +50,52 @@ class Lighting(DeskEntity, LightEntity):
 
     @property
     def rgb_color(self):
-        return tuple(self.value[k] for k in "rgb") if self.value else None
+        value = self.value
+        return tuple(value[k] for k in "rgb") if value else None
 
-    async def async_turn_on(self, **kwargs):
-        body = {"state": "ON"}
-        if "brightness" in kwargs:
-            body["brightness"] = round(kwargs["brightness"] * 100 / 255)
-        if "rgb_color" in kwargs:
-            body["color"] = dict(zip("rgb", kwargs["rgb_color"]))
-        await self.send(self.key, body)
+    @property
+    def supported_features(self):
+        return LightEntityFeature.EFFECT if self.effect_list else 0
 
-    async def async_turn_off(self, **kwargs):
-        await self.send(self.key, {"state": "OFF"})
-
-
-class VendorLighting(Lighting):
-    _attr_supported_features = LightEntityFeature.EFFECT
-    _attr_effect_list = ["Solid", "Vendor profile"]
+    @property
+    def effect_list(self):
+        return ["Solid", "Vendor profile"] if self.targets.keys() - {"light"} else None
 
     @property
     def effect(self):
-        return "Solid" if (self.value or {}).get("controlled") else "Vendor profile"
+        if not self.effect_list:
+            return None
+        return "Solid" if any(v.get("controlled") for v in self.targets.values()) else "Vendor profile"
+
+    async def _apply(self, targets, body):
+        if not targets:
+            raise HomeAssistantError("No compatible lighting controls available")
+        # One slow or unavailable SDK must not prevent the other lights updating.
+        results = await asyncio.gather(
+            *(self.coordinator.api.request(key, body) for key in targets),
+            return_exceptions=True,
+        )
+        await self.coordinator.async_request_refresh()
+        failures = [f"{self._names[key]} ({result})"
+                    for key, result in zip(targets, results) if isinstance(result, Exception)]
+        if failures:
+            raise HomeAssistantError("Could not update " + ", ".join(failures))
 
     async def async_turn_on(self, **kwargs):
+        targets = self.targets
         if kwargs.get("effect") == "Vendor profile":
-            await self.send(self.key, {"release": True})
+            await self._apply([key for key in targets if key != "light"], {"release": True})
             return
-        await super().async_turn_on(**kwargs)
+        body = {"state": "ON"}
+        if "brightness" in kwargs:
+            body["brightness"] = max(1, round(kwargs["brightness"] * 100 / 255))
+        if "rgb_color" in kwargs:
+            body["color"] = dict(zip("rgb", kwargs["rgb_color"]))
+        if len(targets) > 1:
+            # Align previously independent lights even on a brightness-only change.
+            body.setdefault("brightness", self.value["level"] or 100)
+            body.setdefault("color", dict(zip("rgb", self.rgb_color)))
+        await self._apply(targets, body)
+
+    async def async_turn_off(self, **kwargs):
+        await self._apply(self.targets, {"state": "OFF"})

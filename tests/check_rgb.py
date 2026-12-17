@@ -1,0 +1,96 @@
+"""Exercise PC RGB migration, command fan-out and state with a fake HA registry."""
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+
+class Error(Exception):
+    pass
+
+
+class DeskEntity:
+    def __init__(self, coordinator, key, name):
+        self.coordinator, self.key, self.name = coordinator, key, name
+
+
+def row(key, domain="light"):
+    return SimpleNamespace(unique_id=key, entity_id=f"{domain}.{key}", platform="desklink")
+
+
+rows = [row("pc_light"), row("pc_icue"), row("pc_chroma"), row("other_icue"), row("pc_chroma", "sensor")]
+registry = Mock()
+er = SimpleNamespace(async_get=lambda hass: registry,
+                     async_entries_for_config_entry=lambda reg, entry: rows)
+source = (Path(__file__).resolve().parents[1] / "custom_components/desklink/light.py").read_text()
+env = dict(asyncio=asyncio, er=er, DeskEntity=DeskEntity, LightEntity=object,
+           LightEntityFeature=SimpleNamespace(EFFECT=4), ColorMode=SimpleNamespace(RGB="rgb"),
+           HomeAssistantError=Error)
+exec(source[source.index("async def async_setup_entry"):], env)
+
+
+async def check():
+    data = {}
+    sent = {}
+
+    async def request(key, body):
+        sent[key] = body
+        if key == "icue" and fail:
+            raise Error("Offline")
+
+    fail = False
+    coordinator = SimpleNamespace(data=data, uid="pc", api=SimpleNamespace(request=request),
+                                  async_request_refresh=AsyncMock())
+    entities = []
+    entry = SimpleNamespace(runtime_data=coordinator, entry_id="1")
+    await env["async_setup_entry"](None, entry, entities.extend)
+    assert [c.args[0] for c in registry.async_remove.call_args_list] == ["light.pc_icue", "light.pc_chroma"]
+    light, = entities
+    assert light.name == "PC RGB" and light.key == "light" and light.value is None
+    data["light"] = dict(enabled=True, level=100, r=10, g=20, b=30)
+    assert light.brightness == 255 and light.rgb_color == (10,20,30) and not light.effect_list
+    await light.async_turn_on(brightness=128)
+    assert sent == {"light": {"state":"ON","brightness":50}}
+    for key in ("icue","chroma"):
+        data[key] = dict(enabled=False, controlled=False, level=100, r=255, g=255, b=255)
+    assert light.effect == "Vendor profile"
+    await light.async_turn_on(brightness=128, rgb_color=(1,2,3))
+    assert sent == dict.fromkeys(data, {"state":"ON","brightness":50,"color":{"r":1,"g":2,"b":3}})
+    assert coordinator.async_request_refresh.await_count == 2
+    data["icue"].update(enabled=True,controlled=True,r=42)
+    assert light.is_on and light.rgb_color == (42,255,255) and light.effect == "Solid"
+    await light.async_turn_off()
+    assert sent == dict.fromkeys(data, {"state":"OFF"})
+    sent.clear()
+    await light.async_turn_on(effect="Vendor profile")
+    assert sent == dict.fromkeys(("icue","chroma"), {"release":True})
+    del data["light"]
+    sent.clear()
+    fail = True
+    try:
+        await light.async_turn_on()
+    except Error as exc:
+        assert "Corsair iCUE" in str(exc)
+    else:
+        raise AssertionError("Missing SDK failure")
+    assert sent["icue"] == sent["chroma"] and "light" not in sent
+
+
+async def migration():
+    code = (Path(__file__).resolve().parents[1] / "custom_components/desklink/__init__.py").read_text()
+    exec(code[code.index("async def async_migrate_entry"):code.index("async def async_setup_entry")], env)
+    entry = SimpleNamespace(version=2, minor_version=1, unique_id="pc", entry_id="1")
+    hass = SimpleNamespace(config_entries=Mock())
+    er.RegistryEntryDisabler = SimpleNamespace(INTEGRATION="integration")
+    rows.extend([row("pc_session", "select"), row("other_session","select")])
+    rows[-2].disabled_by = None
+    await env["async_migrate_entry"](hass,entry)
+    hass.config_entries.async_update_entry.assert_called_once_with(entry,minor_version=2)
+    entry.minor_version = 2
+    await env["async_migrate_entry"](hass,entry)
+    registry.async_update_entity.assert_called_once_with("select.pc_session",disabled_by="integration")
+
+
+asyncio.run(check())
+asyncio.run(migration())
+print("Single PC RGB entity, migration, Windows-only, vendor-only, all targets and partial failure passed")

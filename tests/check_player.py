@@ -36,7 +36,7 @@ def entity(file, name):
     source = (folder / file).read_text(encoding="utf-8-sig")
     env = dict(LightEntityFeature=SimpleNamespace(EFFECT=4), callback=lambda f:f, media_source=SimpleNamespace(), DeskEntity=DeskEntity, SelectEntity=object, MediaPlayerEntity=object, LightEntity=object,
                State=State, Feature=Feature, TURN_ON_EVENT="desklink_turn_on_requested", ColorMode=ColorMode)
-    exec(source[source.index("class Lighting" if name == "VendorLighting" else "class " + name):], env)
+    exec(source[source.index("class " + name):], env)
     return env[name]()
 
 player = entity("media_player.py", "Player")
@@ -83,26 +83,9 @@ assert player.sent == ("media/source", {"value":"Speakers"})
 player.value = None
 assert not player.source_list and not player.supported_features
 assert player.state is None and player.media_title is None
-light = entity("light.py", "Lighting")
-light.key = "light"
-vendor = entity("light.py", "VendorLighting")
-for key in ("icue", "chroma"):
-    vendor.key = key
-    vendor.value = {"controlled": False}
-    assert vendor.effect == "Vendor profile"
-    asyncio.run(vendor.async_turn_on(rgb_color=(34,136,255)))
-    assert vendor.sent == (key, {"state":"ON","color":{"r":34,"g":136,"b":255}})
-    vendor.value = {"controlled": True}
-    assert vendor.effect == "Solid"
-    asyncio.run(vendor.async_turn_off())
-    assert vendor.sent == (key, {"state":"OFF"})
-    asyncio.run(vendor.async_turn_on(effect="Vendor profile"))
-    assert vendor.sent == (key, {"release":True})
-light.value = {"enabled":True, "level":100, "r":10, "g":20, "b":30}
-assert light.brightness == 255 and light.rgb_color == (10,20,30)
-asyncio.run(light.async_turn_on(brightness=128, rgb_color=(1,2,3)))
-assert light.sent == ("light", {"state":"ON","brightness":50,"color":{"r":1,"g":2,"b":3}})
-print("Integration syntax, playback, disable and light mappings passed")
+print("Integration syntax, playback and disable mappings passed")
+import runpy
+runpy.run_path(str(folder.parents[1] / "tests/check_rgb.py"))
 
 # Run the real coordinator update and player power methods with a fake network.
 from unittest.mock import AsyncMock, Mock
@@ -197,6 +180,7 @@ entities = []
 asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
 assert entities == [(coord, "media", None)]
 picker = entity("select.py", "SessionPicker")
+assert picker._attr_entity_registry_enabled_default is False
 picker.coordinator = SimpleNamespace(data={"media":{"sessions":["Automatic","Music"],"selection":"Automatic"}})
 assert picker.options == ["Automatic","Music"] and picker.current_option == "Automatic"
 asyncio.run(picker.async_select_option("Music"))

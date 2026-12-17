@@ -7,6 +7,7 @@ import aiohttp
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
@@ -137,6 +138,20 @@ class DeskEntity(CoordinatorEntity):
     async def send(self, path, body):
         await self.coordinator.api.request(path, body)
         await self.coordinator.async_request_refresh()
+
+
+async def async_migrate_entry(hass, entry):
+    """Make the advanced session picker optional once, preserving later choices."""
+    if entry.version != 2:
+        return False
+    if entry.minor_version < 2:
+        registry = er.async_get(hass)
+        for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if (item.platform == "desklink" and item.entity_id.startswith("select.")
+                    and item.unique_id == f"{entry.unique_id}_session" and item.disabled_by is None):
+                registry.async_update_entity(item.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
+    return True
 
 
 async def async_setup_entry(hass, entry):
