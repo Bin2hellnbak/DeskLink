@@ -1,0 +1,190 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Makaretu.Dns;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+
+namespace DeskLink;
+
+sealed class Bridge
+{
+    const int Port=48526;
+    #if TESTING
+    static readonly string Folder=Path.Combine(Path.GetTempPath(),"DeskLinkCheck"+Guid.NewGuid().ToString("N"));
+#else
+    static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskLink");
+#endif
+    static byte[] Secret(string file, Func<byte[]> generate, bool replace=false)
+    {
+        Directory.CreateDirectory(Folder);
+        var path=Path.Combine(Folder,file);
+        if (!replace && File.Exists(path))
+            return ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser);
+        var data=generate();
+        File.WriteAllBytes(path+".tmp",ProtectedData.Protect(data,null,DataProtectionScope.CurrentUser));
+        File.Move(path+".tmp",path,true);
+        return data;
+    }
+    static byte[] Generate()
+    {
+        using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var req=new CertificateRequest("CN=DeskLink",key,HashAlgorithmName.SHA256);
+        using var cert=req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddYears(15));
+        return cert.Export(X509ContentType.Pfx);
+    }
+    static string Token(bool rotate=false)=>Convert.ToHexString(Secret("access.bin",()=>RandomNumberGenerator.GetBytes(24),rotate));
+    volatile string token="";
+    string fingerprint="";
+    public string PairingKey=>token.Length==0 ? "" : fingerprint+"."+token;
+    public void Revoke()=>token=Token(true);
+    readonly SemaphoreSlim gate=new(1);
+    readonly Media media=new();
+    volatile UnicastIPAddressInformation[] addresses=[];
+    void RefreshAddresses()=>addresses=NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n=>n.OperationalStatus==OperationalStatus.Up && n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
+        .SelectMany(n=>n.GetIPProperties().UnicastAddresses)
+        .Where(a=>a.Address.AddressFamily==AddressFamily.InterNetwork && a.PrefixLength>0).ToArray();
+
+    bool Local(IPAddress? ip)
+    {
+        if(ip==null) return false;
+        if(IPAddress.IsLoopback(ip)) return true;
+        return addresses.Any(a=>new System.Net.IPNetwork(
+            new IPAddress(a.Address.GetAddressBytes().Zip(a.IPv4Mask.GetAddressBytes(),(x,y)=>(byte)(x&y)).ToArray()),
+            a.PrefixLength).Contains(ip));
+    }
+
+    async Task<IResult> State()
+    {
+        Light? light=null;
+        try { light=Lighting.Read(); } catch { }
+        JsonElement? player=null;
+        if(Media.Enabled)
+        {
+            try {player=JsonSerializer.Deserialize<JsonElement>(await media.Read());}
+            catch { }
+        }
+        else media.Dispose();
+        return Results.Json(new {name=Environment.MachineName,light,media=Media.Enabled?player:null,
+            cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
+    }
+
+    async Task Handle(HttpContext ctx)
+    {
+        ctx.Response.Headers.CacheControl="no-store";
+        if (!Local(ctx.Connection.RemoteIpAddress) || token.Length==0 ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(ctx.Request.Headers.Authorization.ToString()),
+            Encoding.ASCII.GetBytes("Bearer "+token))) {ctx.Response.StatusCode=401;return;}
+        if (!await gate.WaitAsync(1000,ctx.RequestAborted)) {ctx.Response.StatusCode=503;return;}
+        try
+        {
+            var req=ctx.Request;
+            if(req.Method=="GET" && req.Path=="/v1/state")
+                await (await State()).ExecuteAsync(ctx);
+            else if(req.Method=="POST" && req.Path=="/v1/light" && req.HasJsonContentType())
+            {
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                deadline.CancelAfter(3000);
+                using var reader=new StreamReader(req.Body);
+                Lighting.Apply(await reader.ReadToEndAsync(deadline.Token));
+                ctx.Response.StatusCode=204;
+            }
+            else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
+                && action.Value is "/play" or "/pause" or "/previous" or "/next")
+            {
+                ctx.Response.StatusCode=await media.Command(action.Value[1..]) ? 204 : 409;
+            }
+            else ctx.Response.StatusCode=404;
+        }
+        catch when(!ctx.Response.HasStarted) {ctx.Response.StatusCode=400;}
+        finally {gate.Release();}
+    }
+
+    public async Task Run(Action<string> report,CancellationToken stop)
+    {
+        while(!stop.IsCancellationRequested)
+        try
+        {
+            using var cert=X509CertificateLoader.LoadPkcs12(Secret("identity.bin",Generate),null,X509KeyStorageFlags.UserKeySet);
+            fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256);
+            token=Token();
+            var builder=WebApplication.CreateSlimBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(o=>{
+                o.AddServerHeader=false;
+                o.Limits.MaxRequestHeadersTotalSize=8192;
+                o.Limits.MaxRequestLineSize=1024;
+                o.Limits.MaxRequestBodySize=2048;
+                o.Limits.MaxConcurrentConnections=16;
+                o.Limits.RequestHeadersTimeout=TimeSpan.FromSeconds(5);
+                o.Listen(IPAddress.Any,Port,l=>{l.Protocols=Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1;
+                    l.Use(next=>connection=>connection.RemoteEndPoint is IPEndPoint ep && Local(ep.Address) ? next(connection) : Task.CompletedTask);
+                    l.UseHttps(t=>{t.ServerCertificate=cert;
+                        t.SslProtocols=System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
+                        t.HandshakeTimeout=TimeSpan.FromSeconds(5);});});
+            });
+            await using var app=builder.Build();
+            app.Run(Handle);
+            await app.StartAsync(stop);
+            try
+            {
+                while(!stop.IsCancellationRequested)
+                {
+                    RefreshAddresses();
+                    var ips=addresses.Select(a=>a.Address).Distinct().ToArray();
+                    if(ips.Length==0){ report("Waiting for a network");await Task.Delay(5000,stop);continue; }
+                    using var dns=new ServiceDiscovery();
+                    var profile=new ServiceProfile("DeskLink-"+fingerprint[..12],"_desklink._tcp",Port,ips);
+                    profile.AddProperty("id",fingerprint[..24]);
+                    profile.AddProperty("version","1");
+                    dns.Advertise(profile);
+                    dns.Announce(profile);
+                    report("Discoverable on your local network");
+                    try {
+                        do {
+                            await Task.Delay(30000,stop);
+                            RefreshAddresses();
+                        } while(ips.SequenceEqual(addresses.Select(a=>a.Address).Distinct()));
+                    } finally {dns.Unadvertise(profile);}
+                }
+            }
+            finally {await app.StopAsync();}
+        }
+        catch when(stop.IsCancellationRequested) {return;}
+        catch(Exception ex)
+        {
+            report(ex.GetBaseException().Message+" · Retrying");
+            await Task.Delay(10000,stop);
+        }
+    }
+}
+
+static class Metrics
+{
+    [DllImport("kernel32")] static extern bool GetSystemTimes(out ulong idle,out ulong kernel,out ulong user);
+    [DllImport("kernel32")] static extern bool GlobalMemoryStatusEx([In,Out] uint[] data);
+    static ulong total,idle;
+    public static double? Cpu()
+    {
+        if(!GetSystemTimes(out var i,out var k,out var u)) return null;
+        var t=k+u;
+        double? result=total==0 || t<=total ? null : Math.Round(Math.Clamp(100-100.0*(i-idle)/(t-total),0,100),1);
+        (total,idle)=(t,i);
+        return result;
+    }
+    public static uint? Memory()
+    {
+        uint[] data=new uint[16];
+        data[0]=64;
+        return GlobalMemoryStatusEx(data)?data[1]:null;
+    }
+}

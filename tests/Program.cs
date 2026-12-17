@@ -1,0 +1,70 @@
+using DeskLink;
+using Microsoft.Win32;
+using System.Text.Json;
+
+void Check(bool ok) { if (!ok) throw new Exception("Check failed"); }
+Check(Lighting.Path.StartsWith(@"Software\DeskLinkTest_"));
+try {
+    using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);
+    using var device=root.CreateSubKey(@"Devices\Mock");
+    foreach(var k in new[]{root,device})
+        foreach(var name in new[]{"AmbientLightingEnabled","Brightness","Color","UseSystemAccentColor","EffectType"})
+            k.SetValue(name,1);
+    Lighting.Apply("""{"state":"ON","brightness":72,"color":{"r":23,"g":197,"b":250}}""");
+    Check(Lighting.Read()==new Light(true,72,23,197,250,false,0));
+    Check((int)device.GetValue("Color")! == unchecked((int)0xfffac517));
+    Console.WriteLine(Lighting.Read());
+    foreach(var bad in new[]{"{}", "[]", """{"state":"OFF","brightness":101}""", """{"color":{"r":-1}}""", """{"state":"toggle"}"""}) {
+        bool rejected=false;
+        try { Lighting.Apply(bad); } catch {rejected=true;}
+        Check(rejected && Lighting.Read().Enabled);
+    }
+    Lighting.Apply("""{"state":"OFF"}""");
+    Check(Lighting.Read()==new Light(false,72,23,197,250,false,0));
+    Console.WriteLine("Passed");
+} finally { Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false); }
+using(var media=new Media()){
+    using var snapshot=JsonDocument.Parse(await media.Read());
+    Console.WriteLine("Media session read: "+snapshot.RootElement.GetProperty("state").GetString());
+}
+
+
+var api=new Bridge();
+using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(35));
+var ready=new TaskCompletionSource();
+var server=Task.Run(()=>api.Run(s=>{Console.WriteLine(s);if(s.StartsWith("Discoverable")) ready.TrySetResult();},stop.Token));
+try {
+    await ready.Task.WaitAsync(TimeSpan.FromSeconds(16));
+    using var browser=new Makaretu.Dns.ServiceDiscovery();
+    var found=new TaskCompletionSource();
+    browser.ServiceInstanceDiscovered+=(_,e)=>{
+        if(e.ServiceInstanceName.ToString().StartsWith("DeskLink-"+api.PairingKey[..12],StringComparison.OrdinalIgnoreCase)) found.TrySetResult();
+    };
+    browser.QueryServiceInstances("_desklink._tcp");
+    await found.Task.WaitAsync(TimeSpan.FromSeconds(6));
+    Console.WriteLine("mDNS discovery passed");
+    var pair=api.PairingKey.Split('.');
+    var handler=new HttpClientHandler {UseProxy=false,ServerCertificateCustomValidationCallback=(_,cert,_,_)=>cert!.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)==pair[0]};
+    using var client=new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:48526/v1/")};
+    Check((int)(await client.GetAsync("state")).StatusCode==401);
+    client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
+    using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);
+    foreach(var name in new[]{"AmbientLightingEnabled","Brightness","Color","UseSystemAccentColor","EffectType"})
+        root.SetValue(name,0);
+    using var body=new StringContent("""{"state":"ON","brightness":65}""",System.Text.Encoding.UTF8,"application/json");
+    Check((int)(await client.PostAsync("light",body)).StatusCode==204);
+    Check((int)(await client.PostAsync("media/unknown",null)).StatusCode==404);
+    await client.GetStringAsync("state");
+    await Task.Delay(200);
+    using var doc=JsonDocument.Parse(await client.GetStringAsync("state"));
+    var state=doc.RootElement;
+    Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
+    Check(state.GetProperty("memory").GetInt32()>0 && state.GetProperty("cpu").GetDouble()>=0);
+    api.Revoke();
+    Check((int)(await client.GetAsync("state")).StatusCode==401);
+    Console.WriteLine("HTTPS, pin, auth, control, metrics and revocation passed");
+} finally {
+    stop.Cancel();
+    Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false);
+    try {await server;} catch(OperationCanceledException){}
+}

@@ -1,0 +1,102 @@
+"""DeskLink local HTTPS client and shared state."""
+from datetime import timedelta
+import logging
+
+import aiohttp
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
+
+PLATFORMS = ["sensor", "light", "media_player"]
+
+
+class Offline(HomeAssistantError):
+    """Local connection failed."""
+
+
+class AccessDenied(Offline):
+    """Pairing no longer valid."""
+
+
+class Api:
+    def __init__(self, hass, data):
+        self.session = async_get_clientsession(hass)
+        fingerprint, self.token = data["key"].split(".")
+        self.pin = aiohttp.Fingerprint(bytes.fromhex(fingerprint))
+        self.url = f"https://{data['host']}:48526/v1/"
+
+    async def request(self, path, body=None):
+        try:
+            async with self.session.request(
+                "GET" if body is None else "POST", self.url + path,
+                ssl=self.pin, allow_redirects=False, json=body,
+                headers={"Authorization": "Bearer " + self.token},
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as response:
+                if response.status == 401:
+                    raise AccessDenied("Pair DeskLink again")
+                if response.status == 204:
+                    return None
+                if response.status != 200:
+                    raise Offline(f"DeskLink returned {response.status}")
+                return await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise Offline("Cannot reach DeskLink securely") from exc
+
+
+class Coordinator(DataUpdateCoordinator):
+    def __init__(self, hass, entry):
+        super().__init__(hass, logging.getLogger(__name__), name="DeskLink",
+                         config_entry=entry, update_interval=timedelta(seconds=5),
+                         always_update=False)
+        self.api = Api(hass, entry.data)
+        self.uid = entry.unique_id
+        self.device = DeviceInfo(identifiers={("desklink", self.uid)}, name=entry.title,
+                                 manufacturer="DeskLink", model="Windows PC")
+
+    async def _async_update_data(self):
+        try:
+            return await self.api.request("state")
+        except Offline as exc:
+            raise UpdateFailed(str(exc)) from exc
+
+
+class DeskEntity(CoordinatorEntity):
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator, key, name):
+        super().__init__(coordinator)
+        self._attr_device_info = coordinator.device
+        self._attr_unique_id = f"{coordinator.uid}_{key}"
+        self._attr_name = name
+        self.key = key
+
+    @property
+    def value(self):
+        return self.coordinator.data.get(self.key)
+
+    @property
+    def available(self):
+        return super().available and self.value is not None
+
+    async def send(self, path, body):
+        await self.coordinator.api.request(path, body)
+        await self.coordinator.async_request_refresh()
+
+
+async def async_setup_entry(hass, entry):
+    coordinator = Coordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = coordinator
+    entry.async_on_unload(entry.add_update_listener(_reload))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def _reload(hass, entry):
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass, entry):
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

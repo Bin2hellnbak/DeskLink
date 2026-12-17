@@ -1,0 +1,6 @@
+{
+ "domain":"desklink","name":"DeskLink","version":"2.0.0","config_flow":true,
+ "zeroconf":["_desklink._tcp.local."],"iot_class":"local_polling",
+ "integration_type":"device","codeowners":[],
+ "documentation":"https://www.home-assistant.io/integrations/zeroconf/"
+}

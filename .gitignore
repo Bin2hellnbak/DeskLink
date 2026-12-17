@@ -1,0 +1,23 @@
+bin/
+obj/
+release/
+app/
+.vs/
+*.user
+
+# Generated WinUI and Python files
+*.xbf
+*.pdb
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local identity and access material
+.env
+.env.*
+*.bin
+*.pfx
+*.pem
+*.key
+broker.json
+media.enabled
