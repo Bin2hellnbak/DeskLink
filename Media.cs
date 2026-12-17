@@ -67,6 +67,9 @@ sealed class Media : IDisposable
 
     public async Task<string> Read()
     {
+        string[] sources=[];
+        string? source=null;
+        try { (sources,source)=Outputs.Read(); } catch { /* Audio service unavailable. */ }
         float? volume=null;
         bool? muted=null;
         try { (volume,muted)=Audio(); } catch { /* No active render endpoint. */ }
@@ -118,7 +121,7 @@ sealed class Media : IDisposable
                     MediaPlaybackAutoRepeatMode.Track=>"one", MediaPlaybackAutoRepeatMode.List=>"all",
                     MediaPlaybackAutoRepeatMode.None=>"off", _=>null
                 };
-                return JsonSerializer.Serialize(new {state,title,artist,album,volume,muted,artwork,
+                return JsonSerializer.Serialize(new {state,title,artist,album,volume,muted,sources,source,artwork,
                     duration,position,updated=DateTimeOffset.UtcNow,repeat,shuffle=playback.IsShuffleActive,
                     canShuffle=controls.IsShuffleEnabled,canRepeat=controls.IsRepeatEnabled,
                     seek=controls.IsPlaybackPositionEnabled && duration.HasValue,
@@ -127,12 +130,13 @@ sealed class Media : IDisposable
             }
         }
         catch {Dispose();}
-        return JsonSerializer.Serialize(new {state="idle",volume,muted});
+        return JsonSerializer.Serialize(new {state="idle",volume,muted,sources,source});
     }
 
     public async Task<bool> Command(string command,JsonElement value)
     {
         if (!Enabled) return false;
+        if(command=="source") return Outputs.Select(value.GetString());
         if(command is "volume" or "mute" or "up" or "down")
         {
             Audio(command,value);

@@ -14,6 +14,7 @@ for path in folder.glob("*.py"):
 class Feature(IntFlag):
     PLAY, PAUSE, NEXT_TRACK, PREVIOUS_TRACK = 1, 2, 4, 8
     VOLUME_SET, VOLUME_STEP, VOLUME_MUTE, STOP = 16, 32, 64, 128
+    SELECT_SOURCE = 2048
     SEEK, SHUFFLE_SET, REPEAT_SET = 256, 512, 1024
 
 class DeskEntity:
@@ -56,7 +57,13 @@ asyncio.run(player.async_set_repeat("all"))
 assert player.sent == ("media/repeat", {"value":"all"})
 asyncio.run(player.async_set_shuffle(False))
 assert player.sent == ("media/shuffle", {"value":False})
+player.value = {"state":"idle","source":"Headphones","sources":["Headphones","Speakers"]}
+assert player.source == "Headphones" and player.source_list == ["Headphones","Speakers"]
+assert player.supported_features == Feature.SELECT_SOURCE
+asyncio.run(player.async_select_source("Speakers"))
+assert player.sent == ("media/source", {"value":"Speakers"})
 player.value = None
+assert not player.source_list and not player.supported_features
 assert player.state is None and player.media_title is None
 light = entity("light.py", "Lighting")
 light.value = {"enabled":True, "level":100, "r":10, "g":20, "b":30}

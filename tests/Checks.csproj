@@ -9,7 +9,7 @@
 <ItemGroup>
 <PackageReference Include="NAudio.Wasapi" Version="2.2.1"/>
 <Compile Include="../Lighting.cs"/>
-<Compile Include="../Bridge.cs"/><Compile Include="../Media.cs"/>
+<Compile Include="../Bridge.cs"/><Compile Include="../Media.cs"/><Compile Include="../Outputs.cs"/>
 <FrameworkReference Include="Microsoft.AspNetCore.App"/><PackageReference Include="Makaretu.Dns.Multicast.New" Version="0.38.0"/>
 <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0"/>
 </ItemGroup>

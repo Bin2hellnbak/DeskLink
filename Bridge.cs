@@ -110,10 +110,10 @@ sealed class Bridge
             }
             else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
                 && action.Value is "/play" or "/pause" or "/previous" or "/next" or "/stop"
-                    or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
+                    or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
             {
                 JsonElement value=default;
-                if(action.Value is "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
+                if(action.Value is "/source" or "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
                 {
                     if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);

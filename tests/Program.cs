@@ -63,6 +63,7 @@ try {
     Media.Enabled=false;
     Check((int)(await client.PostAsync("media/up",null)).StatusCode==404);
     Check((int)(await client.GetAsync("media/artwork?id=test")).StatusCode==404);
+    Check((int)(await client.PostAsync("media/source",null)).StatusCode==404);
     Media.Enabled=true;
     async Task<int> SendValue(string action,object value) {
         using var content=new StringContent(JsonSerializer.Serialize(new {value}),System.Text.Encoding.UTF8,"application/json");
@@ -74,6 +75,27 @@ try {
     Check(await SendValue("mute","false")==400);
     using var now=JsonDocument.Parse(await client.GetStringAsync("state"));
     var player=now.RootElement.GetProperty("media");
+    var labels=Outputs.Labels([("Speakers","two"),("Speakers","one"),("Headphones","three")]);
+    Check(labels.Count==3 && labels["Speakers"]=="one" && labels["Speakers (2)"]=="two");
+    Check(await SendValue("source","missing-"+Guid.NewGuid())==409);
+    Check(await SendValue("source",false)==400);
+    var selected=player.GetProperty("source").GetString();
+    var sources=player.GetProperty("sources").EnumerateArray().Select(e=>e.GetString()).ToArray();
+    Console.WriteLine($"Active playback devices: {sources.Length}");
+    if(selected!=null)
+    {
+        Check(sources.Contains(selected));
+        using var devices=new NAudio.CoreAudioApi.MMDeviceEnumerator();
+        using var system=devices.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render,NAudio.CoreAudioApi.Role.Console);
+        using var audio=devices.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render,NAudio.CoreAudioApi.Role.Multimedia);
+        if(system.ID==audio.ID)
+        {
+            Check(await SendValue("source",selected)==204);
+            using var refreshed=JsonDocument.Parse(await client.GetStringAsync("state"));
+            Check(refreshed.RootElement.GetProperty("media").GetProperty("source").GetString()==selected);
+            Console.WriteLine("Current output reselected and verified");
+        }
+    }
     if(player.GetProperty("volume").ValueKind==JsonValueKind.Number)
     {
         var level=player.GetProperty("volume").GetSingle();

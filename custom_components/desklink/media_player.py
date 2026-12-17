@@ -30,6 +30,8 @@ class Player(DeskEntity, MediaPlayerEntity):
     @property
     def supported_features(self):
         flags = Feature(0)
+        if self.source_list:
+            flags |= Feature.SELECT_SOURCE
         if self.volume_level is not None:
             flags |= Feature.VOLUME_SET | Feature.VOLUME_STEP | Feature.VOLUME_MUTE
         for key, feature in (
@@ -41,6 +43,16 @@ class Player(DeskEntity, MediaPlayerEntity):
                 flags |= feature
         return flags
 
+    @property
+    def source_list(self):
+        return (self.value or {}).get("sources") or []
+
+    @property
+    def source(self):
+        return (self.value or {}).get("source")
+
+    async def async_select_source(self, source):
+        await self.send("media/source", {"value": source})
     async def async_media_play(self):
         await self.send("media/play", {})
 
