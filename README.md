@@ -25,6 +25,31 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 
 Use a trusted LAN. Both devices must share an IPv4 subnet with multicast enabled. If discovery fails, check guest isolation, VPNs and host firewalls. The Windows executable needs incoming mDNS (UDP 5353) and HTTPS (TCP 48526) on the trusted network. Scope firewall access to the local subnet and private profile. Never forward these ports to the Internet. DeskLink does not edit firewall policy. Network changes are checked every 30 seconds.
 
+## Display profiles
+
+Open DeskLink from the tray, expand **Display profiles** and use **Display settings** to arrange the screens in Windows. Select **Save current layout**, enter a name and repeat for other layouts. Use **Apply**, **Rename** or **Delete** on a saved profile. Deleting a profile leaves the current display settings alone.
+
+A profile stores the active monitors, primary position, arrangement, resolution, orientation, signal scaling and refresh rate in `%LOCALAPPDATA%\DeskLink\display-profiles.json`. It does not manage HDR, Windows text scaling, monitor power or input selection. Profiles survive sign-out and restart. Windows chooses the startup layout. DeskLink reads it on startup without forcing a switch.
+
+Home Assistant adds **Display profile** to the PC. Use `select.select_option` with the saved name. Windows changes and switches from other clients update the selection. An unsaved layout has no selected option. The select is unavailable until there is a saved profile and a readable local display configuration. Only profile names and selection status go to Home Assistant.
+
+### Logitech G HUB and shortcuts
+
+Select the profile and click **Copy command**. For a launcher with separate fields, set the program to the installed DeskLink executable and use the arguments shown below. Keep the tray app running under the same Windows account.
+
+```text
+Program    %LOCALAPPDATA%\Programs\DeskLink\DeskLink.exe
+Arguments  --display-profile "Work desk"
+```
+
+Use the absolute path from **Copy command** if your launcher does not expand environment variables. You can also create a Windows shortcut using the complete copied command as its target. Update shortcuts and automations after renaming a profile. The command forwards the name to the tray app through a per-user local pipe and exits silently. Exit codes are 0 for success, 1 for unavailable or rejected profiles, 2 for invalid arguments and 3 for a connection failure.
+
+### Display recovery
+
+Only locally saved profiles can be selected. DeskLink requires a connected target, validates both configurations with Windows and starts a temporary recovery process before applying a change. It checks the result against the saved layout and attempts to roll back on failure. If the tray app hangs or exits during a switch, the helper attempts recovery after 15 seconds. If the previous layout cannot be restored, DeskLink asks Windows for a usable fallback. Switches use temporary display settings to preserve the Windows recovery configuration.
+
+Windows can report an active output even if a monitor is powered off, has the wrong input selected or cannot show an image. Keep the intended display connected and powered on. If you change GPU ports or reinstall a driver, you may need to save a new layout.
+
 ## Play audio and pick a session
 
 The main player uses the Windows device name. Existing entity IDs and custom names are preserved. To restore the default name after a manual rename, clear the custom name in Home Assistant.
@@ -62,7 +87,7 @@ When the paired PC stops responding, the player shows **Off** and still accepts 
 
 Standard uses the Windows startup list. High priority uses a task at your own interactive logon with no added delay. Both launch silently. Windows may request administrator approval to create or remove the task. The tray app runs with normal privileges and CPU priority. No password is stored. Startup timing depends on Windows and the PC. This does not start the app before sign-in. Choose Standard or Off to remove the task before moving the executable.
 
-## Updating the app and integration.1
+## Updating the app and integration
 
 Update both the Windows app and the Home Assistant integration. Download the latest DeskLink version in HACS (or redownload main), then restart Home Assistant. Existing pairings are preserved.
 
@@ -79,7 +104,7 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/light, /v1/icue, /v1/chroma or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/display/profile, /v1/light, /v1/icue, /v1/chroma or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1

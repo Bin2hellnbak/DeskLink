@@ -58,13 +58,14 @@ sealed class Tray : IDisposable
     public static void Wake()=>PostMessage(0xffff,restore,0,0);
     readonly Proc proc;
     IconData info;
-    public Tray(nint hwnd,Action show,Action quit)
+    public Tray(nint hwnd,Action show,Action quit,Action displayChanged)
     {
         int size=(int)(GetDpiForWindow(hwnd)/6);
         info=new(){size=Marshal.SizeOf<IconData>(),handle=hwnd,id=1,flags=7,callback=0x8051,
             icon=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"),1,size,size,0x10),tip="DeskLink"};
         proc=(h,m,w,l,id,data)=>{
             if (m==stop && stop!=0) {quit();return 0;}
+            if (m is 0x007e or 0x0219 or 0x001a) displayChanged(); // Display, device or settings change.
             if (m==restart) Shell_NotifyIcon(0,ref info);
             if (m==restore || (m==info.callback && (l==0x202 || l==0x400))) show();
             if (m==info.callback && l==0x205)

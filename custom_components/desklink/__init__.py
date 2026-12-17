@@ -37,7 +37,7 @@ class Api:
     async def request(self, path, body=None):
         try:
             binary = isinstance(body, bytes)
-            timeout = 40 if binary else 20 if path.startswith("changes?") else 5
+            timeout = 40 if binary else 20 if path.startswith("changes?") or path == "display/profile" else 5
             async with self.session.request(
                 "GET" if body is None else "POST", self.url + path,
                 ssl=self.pin, allow_redirects=False,
@@ -47,6 +47,8 @@ class Api:
             ) as response:
                 if response.status == 401:
                     raise AccessDenied("Pair DeskLink again")
+                if response.status == 409 and path == "display/profile":
+                    raise HomeAssistantError("Could not apply display profile. Check connected monitors and the saved layout in DeskLink.")
                 if response.status == 409 and path == "icue":
                     raise HomeAssistantError("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
                 if response.status == 409 and path == "chroma":

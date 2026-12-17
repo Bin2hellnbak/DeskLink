@@ -25,16 +25,23 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (ProfileCommand.Handle(Environment.GetCommandLineArgs())) { Exit(); return; }
+        if (DisplayGuard.Handle(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (SignIn.HandleHelper(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (!instance.WaitOne(0)) { if (!Environment.GetCommandLineArgs().Contains("--startup")) Tray.Wake(); Exit(); return; }
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
-        tray = new Tray(WindowNative.GetWindowHandle(window),Show,()=>window.DispatcherQueue.TryEnqueue(Quit));
+        tray = new Tray(WindowNative.GetWindowHandle(window),Show,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed);
         cancel=new();
         var queue=window.DispatcherQueue;
-        running=Task.Run(()=>bridge.Run(s=>queue.TryEnqueue(()=>status.Text=s),cancel.Token));
-        timer.Tick += (_,_)=>Refresh();
+        running=Task.WhenAll(
+            Task.Run(()=>bridge.Run(s=>queue.TryEnqueue(()=>status.Text=s),cancel.Token)),
+            Task.Run(()=>ProfileCommand.Listen(bridge.Profiles,cancel.Token)));
+        timer.Tick += async (_,_)=>{
+            if(bridge.Profiles.State.Options.Length!=0) await Task.Run(bridge.Profiles.Refresh);
+            Refresh();
+        };
         if (!Environment.GetCommandLineArgs().Contains("--startup")) Show();
     }
 
@@ -69,6 +76,7 @@ public partial class App : Application
     readonly List<(VendorLight light,TextBlock label)> rgbRows=new();
     void Refresh()
     {
+        refreshProfiles?.Invoke();
         foreach(var row in rgbRows) row.label.Text=row.light.Status;
         try
         {
@@ -141,6 +149,7 @@ public partial class App : Application
             } catch { toggle.IsOn=Media.Enabled;status.Text="Could not save media settings."; }
         };
         stack.Children.Add(player);
+        stack.Children.Add(ProfilePanel());
         stack.Children.Add(new TextBlock {Text="Home Assistant",Style=(Style)Resources["SubtitleTextBlockStyle"]});
         stack.Children.Add(status);
         stack.Children.Add(new TextBlock {Text="Select DeskLink in Devices & services and paste your pairing key. Keep the key private.",TextWrapping=TextWrapping.Wrap});

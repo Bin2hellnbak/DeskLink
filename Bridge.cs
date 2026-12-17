@@ -54,8 +54,10 @@ sealed class Bridge
     readonly Media media=new();
     public VendorLight Corsair {get;}
     public VendorLight Razer {get;}
+    public DisplayProfiles Profiles {get;}
     public Bridge()
     {
+        Profiles=new(Folder,media.Signal);
         Corsair=new(Path.Combine(Folder,"icue.enabled"),new Icue(),media.Signal);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal);
     }
@@ -86,7 +88,7 @@ sealed class Bridge
             catch { }
         }
         else media.Dispose();
-        return Results.Json(new {revision,icue=Corsair.State,chroma=Razer.State,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
+        return Results.Json(new {revision,displayProfile=Profiles.Refresh(),icue=Corsair.State,chroma=Razer.State,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
             cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
     }
 
@@ -197,6 +199,18 @@ sealed class Bridge
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
                 ctx.Response.StatusCode=await light.Command(body,()=>credential==token && !ctx.RequestAborted.IsCancellationRequested);
+            }
+            catch {ctx.Response.StatusCode=400;}
+            return;
+        }
+        if(ctx.Request.Method=="POST" && ctx.Request.Path=="/v1/display/profile" && ctx.Request.HasJsonContentType())
+        {
+            try {
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                deadline.CancelAfter(3000);
+                using var data=await JsonDocument.ParseAsync(ctx.Request.Body,new(){MaxDepth=2},deadline.Token);
+                string name=data.RootElement.GetProperty("value").GetString()??"";
+                ctx.Response.StatusCode=Profiles.Switch(name,()=>credential==token && !ctx.RequestAborted.IsCancellationRequested) ? 204 : 409;
             }
             catch {ctx.Response.StatusCode=400;}
             return;

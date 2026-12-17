@@ -199,11 +199,25 @@ assert picker.options == ["Speakers"] and picker.current_option == "Speakers"
 picker.coordinator.data = {}
 assert picker.value is None and picker.options == [] and picker.current_option is None
 source = (folder / "select.py").read_text(encoding="utf-8-sig")
-registry = dict(AudioOutput=lambda *args: args)
+registry = dict(AudioOutput=lambda *args: args, DisplayProfile=lambda *args: args)
 exec(source[source.index("async def async_setup_entry"):source.index("class AudioOutput")], registry)
 entities = []
 asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
-assert entities == [(coord, "audio_output", "Audio output")]
+assert entities == [(coord, "audio_output", "Audio output"), (coord, "display_profile", "Display profile")]
+profile = entity("select.py", "DisplayProfile")
+profile.coordinator = SimpleNamespace(data={})
+assert profile.value is None and not profile.options
+display = {"options":["Desk","TV"],"current":"Desk","online":True}
+profile.coordinator.data["displayProfile"] = display
+assert profile.current_option == "Desk"
+display["current"] = None
+assert profile.current_option is None and profile.value
+asyncio.run(profile.async_select_option("TV"))
+assert profile.sent == ("display/profile", {"value":"TV"})
+display.update(options=["Desk"],current="Desk")
+assert profile.options == ["Desk"] and profile.current_option == "Desk"
+display["online"] = False
+assert profile.value is None
 coord.data = {"revision": 4}
 coord.last_update_success = True
 coord.api.request = AsyncMock(return_value=None)

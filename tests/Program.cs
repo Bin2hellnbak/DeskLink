@@ -59,6 +59,7 @@ using(var media=new Media()){
 }
 
 
+await DisplayChecks.Run();
 var api=new Bridge();
 using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(70));
 var ready=new TaskCompletionSource();
@@ -84,9 +85,26 @@ try {
         return (int)result.StatusCode;
     }
     const string confirmShutdown="""{"confirm":true}""";
+    async Task<int> DisplayRequest(string payload) {
+        using var command=new StringContent(payload,System.Text.Encoding.UTF8,"application/json");
+        using var response=await client.PostAsync("display/profile",command);
+        return (int)response.StatusCode;
+    }
+    Check(await DisplayRequest("""{"value":"Not saved"}""")==401);
     Check(await ShutdownRequest(confirmShutdown)==401);
     Check(api.ShutdownRequests==0);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
+    Check(await DisplayRequest("""{"value":"Not saved"}""")==409);
+    Check(await DisplayRequest("""{"screens":[]}""")==400);
+    api.Profiles.Edit(null,"Temporary profile");
+    using(var displayState=JsonDocument.Parse(await client.GetStringAsync("state")))
+    {
+        var profile=displayState.RootElement.GetProperty("displayProfile");
+        Check(profile.GetProperty("current").GetString()=="Temporary profile");
+        Check(!displayState.RootElement.GetProperty("displayProfile").GetRawText().Contains("Monitor"));
+    }
+    api.Profiles.Edit("Temporary profile",null);
+    Console.WriteLine("Display API authentication, Windows validation and saved profile snapshot passed");
     using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);
     foreach(var name in new[]{"AmbientLightingEnabled","Brightness","Color","UseSystemAccentColor","EffectType"})
         root.SetValue(name,0);
