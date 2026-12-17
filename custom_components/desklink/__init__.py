@@ -141,16 +141,16 @@ class DeskEntity(CoordinatorEntity):
 
 
 async def async_migrate_entry(hass, entry):
-    """Make the advanced session picker optional once, preserving later choices."""
+    """Retire the separate session picker now handled by the media player."""
     if entry.version != 2:
         return False
-    if entry.minor_version < 2:
+    if entry.minor_version < 3:
         registry = er.async_get(hass)
         for item in er.async_entries_for_config_entry(registry, entry.entry_id):
             if (item.platform == "desklink" and item.entity_id.startswith("select.")
-                    and item.unique_id == f"{entry.unique_id}_session" and item.disabled_by is None):
-                registry.async_update_entity(item.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
-        hass.config_entries.async_update_entry(entry, minor_version=2)
+                    and item.unique_id == f"{entry.unique_id}_session"):
+                registry.async_remove(item.entity_id)
+        hass.config_entries.async_update_entry(entry, minor_version=3)
     return True
 
 

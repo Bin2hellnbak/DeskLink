@@ -145,11 +145,15 @@ class Player(DeskEntity, MediaPlayerEntity):
 
     @property
     def source_list(self):
-        return (self.value or {}).get("sources") or []
+        return (self.value or {}).get("sessions") or []
 
     @property
     def source(self):
-        return (self.value or {}).get("source")
+        media = self.value or {}
+        selected = media.get("selection")
+        if selected == "Automatic" and media.get("activeSession") in self.source_list:
+            return media["activeSession"]
+        return selected if selected in self.source_list else None
 
     async def async_browse_media(self, media_content_type=None, media_content_id=None):
         return await media_source.async_browse_media(
@@ -180,7 +184,8 @@ class Player(DeskEntity, MediaPlayerEntity):
             await self.send("media/shutdown", {"confirm": True})
 
     async def async_select_source(self, source):
-        await self.send("media/source", {"value": source})
+        if source in self.source_list:
+            await self.send("media/session", {"value": source})
 
     async def async_media_play_pause(self):
         if (self.value or {}).get("playPause"):

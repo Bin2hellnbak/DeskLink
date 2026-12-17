@@ -26,6 +26,24 @@ try {
 using(var media=new Media()){
     using var snapshot=JsonDocument.Parse(await media.Read());
     Console.WriteLine("Media session read: "+snapshot.RootElement.GetProperty("state").GetString());
+    var events=media.Notifications ?? throw new Exception("Audio endpoint listener was not registered");
+    void Wake(Action notify) {
+        long before=media.Revision;
+        var waiting=media.Wait(before,CancellationToken.None);
+        notify();
+        Check(media.Revision>before);
+        waiting.WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+    }
+    Wake(()=>events.OnDefaultDeviceChanged(NAudio.CoreAudioApi.DataFlow.Render,NAudio.CoreAudioApi.Role.Multimedia,"test"));
+    Wake(()=>events.OnDeviceAdded("test"));
+    Wake(()=>events.OnDeviceRemoved("test"));
+    Wake(()=>events.OnDeviceStateChanged("test",NAudio.CoreAudioApi.DeviceState.Disabled));
+    Wake(()=>events.OnPropertyValueChanged("test",default));
+    using var reread=JsonDocument.Parse(await media.Read());
+    Check(media.Notifications==events);
+    media.Dispose();
+    Check(media.Notifications==null);
+    Console.WriteLine("Windows endpoint registration, simulated change callbacks and cleanup passed");
 }
 
 

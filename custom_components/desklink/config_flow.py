@@ -10,7 +10,7 @@ from . import Api, AccessDenied, Offline
 
 class DeskLinkFlow(config_entries.ConfigFlow, domain="desklink"):
     VERSION = 2
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     async def async_step_zeroconf(self, discovery_info):
         props = discovery_info.properties

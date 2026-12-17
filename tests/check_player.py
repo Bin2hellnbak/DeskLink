@@ -75,11 +75,20 @@ asyncio.run(player.async_set_repeat("all"))
 assert player.sent == ("media/repeat", {"value":"all"})
 asyncio.run(player.async_set_shuffle(False))
 assert player.sent == ("media/shuffle", {"value":False})
-player.value = {"state":"idle","source":"Headphones","sources":["Headphones","Speakers"]}
-assert player.source == "Headphones" and player.source_list == ["Headphones","Speakers"]
+player.value = {"state":"idle","source":"Headphones","sources":["Headphones","Speakers"],
+                "sessions":["Automatic","Music","Browser"],"selection":"Automatic","activeSession":"Music"}
+assert player.source == "Music" and player.source_list == ["Automatic","Music","Browser"]
 assert player.supported_features == Feature.SELECT_SOURCE
-asyncio.run(player.async_select_source("Speakers"))
-assert player.sent == ("media/source", {"value":"Speakers"})
+asyncio.run(player.async_select_source("Browser"))
+assert player.sent == ("media/session", {"value":"Browser"})
+player.value.update(selection="Browser",activeSession="Music")
+assert player.source == "Browser"
+player.value.update(selection="Automatic",activeSession="Browser")
+assert player.source == "Browser"
+player.value.update(sessions=["Automatic"],activeSession=None)
+assert player.source == "Automatic" and player.source_list == ["Automatic"]
+asyncio.run(player.async_select_source("Automatic"))
+assert player.sent == ("media/session", {"value":"Automatic"})
 player.value = None
 assert not player.source_list and not player.supported_features
 assert player.state is None and player.media_title is None
@@ -179,12 +188,22 @@ exec(source[source.index("async def async_setup_entry"):source.index("class Play
 entities = []
 asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
 assert entities == [(coord, "media", None)]
-picker = entity("select.py", "SessionPicker")
-assert picker._attr_entity_registry_enabled_default is False
-picker.coordinator = SimpleNamespace(data={"media":{"sessions":["Automatic","Music"],"selection":"Automatic"}})
-assert picker.options == ["Automatic","Music"] and picker.current_option == "Automatic"
-asyncio.run(picker.async_select_option("Music"))
-assert picker.sent == ("media/session", {"value":"Music"})
+picker = entity("select.py", "AudioOutput")
+picker.coordinator = SimpleNamespace(data={"media":{"sessions":["Automatic","Music"],"selection":"Automatic",
+                                                   "sources":["Headphones","Speakers"],"source":"Headphones"}})
+assert picker.options == ["Headphones","Speakers"] and picker.current_option == "Headphones"
+asyncio.run(picker.async_select_option("Speakers"))
+assert picker.sent == ("media/source", {"value":"Speakers"})
+picker.coordinator.data["media"].update(sources=["Speakers"],source="Speakers")
+assert picker.options == ["Speakers"] and picker.current_option == "Speakers"
+picker.coordinator.data = {}
+assert picker.value is None and picker.options == [] and picker.current_option is None
+source = (folder / "select.py").read_text(encoding="utf-8-sig")
+registry = dict(AudioOutput=lambda *args: args)
+exec(source[source.index("async def async_setup_entry"):source.index("class AudioOutput")], registry)
+entities = []
+asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
+assert entities == [(coord, "audio_output", "Audio output")]
 coord.data = {"revision": 4}
 coord.last_update_success = True
 coord.api.request = AsyncMock(return_value=None)

@@ -81,14 +81,18 @@ async def migration():
     exec(code[code.index("async def async_migrate_entry"):code.index("async def async_setup_entry")], env)
     entry = SimpleNamespace(version=2, minor_version=1, unique_id="pc", entry_id="1")
     hass = SimpleNamespace(config_entries=Mock())
-    er.RegistryEntryDisabler = SimpleNamespace(INTEGRATION="integration")
+    registry.reset_mock()
     rows.extend([row("pc_session", "select"), row("other_session","select")])
-    rows[-2].disabled_by = None
-    await env["async_migrate_entry"](hass,entry)
-    hass.config_entries.async_update_entry.assert_called_once_with(entry,minor_version=2)
-    entry.minor_version = 2
-    await env["async_migrate_entry"](hass,entry)
-    registry.async_update_entity.assert_called_once_with("select.pc_session",disabled_by="integration")
+    rows.append(row("pc_audio_output","select"))
+    for version in (1,2):
+        registry.reset_mock()
+        hass.config_entries.reset_mock()
+        entry.minor_version = version
+        await env["async_migrate_entry"](hass,entry)
+        hass.config_entries.async_update_entry.assert_called_once_with(entry,minor_version=3)
+        entry.minor_version = 3
+        await env["async_migrate_entry"](hass,entry)
+        registry.async_remove.assert_called_once_with("select.pc_session")
 
 
 asyncio.run(check())

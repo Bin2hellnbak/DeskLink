@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Windows.Media.Control;
 using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 using Manager = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager;
 using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 
@@ -13,6 +14,48 @@ sealed partial class Media
     Session? pinned;
     Clip? track, announcement;
     MMDevice? monitor;
+    MMDeviceEnumerator? endpoints;
+    OutputEvents? outputEvents;
+
+    // Never enumerate devices on a Core Audio callback thread. Wake the
+    // existing change listener and let the next snapshot read the new list.
+    internal sealed class OutputEvents(Action signal) : IMMNotificationClient
+    {
+        public void OnDefaultDeviceChanged(DataFlow flow,Role role,string id)
+        {
+            if(flow==DataFlow.Render && role!=Role.Communications) signal();
+        }
+        public void OnDeviceAdded(string id)=>signal();
+        public void OnDeviceRemoved(string id)=>signal();
+        public void OnDeviceStateChanged(string id,DeviceState state)=>signal();
+        public void OnPropertyValueChanged(string id,PropertyKey key)=>signal();
+    }
+
+    void WatchOutputs()
+    {
+        if(endpoints!=null) return;
+        var devices=new MMDeviceEnumerator();
+        try
+        {
+            var events=new OutputEvents(Signal);
+            System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(devices.RegisterEndpointNotificationCallback(events));
+            outputEvents=events;
+            endpoints=devices;
+        }
+        catch {devices.Dispose();throw;}
+    }
+
+    void UnwatchOutputs()
+    {
+        if(endpoints==null) return;
+        try {endpoints.UnregisterEndpointNotificationCallback(outputEvents!);} catch {}
+        endpoints.Dispose();
+        endpoints=null;
+        outputEvents=null;
+    }
+#if TESTING
+    internal OutputEvents? Notifications=>outputEvents;
+#endif
     TaskCompletionSource changed=new(TaskCreationOptions.RunContinuationsAsynchronously);
     long revision=1;
     public long Revision=>Interlocked.Read(ref revision);
@@ -120,6 +163,7 @@ sealed partial class Media
             manager.SessionsChanged-=OnList;
             manager=null;
         }
+        UnwatchOutputs();
         Unwatch();
         DiscardPrepared();
         ended=trackId=null;

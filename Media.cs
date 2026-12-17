@@ -73,10 +73,11 @@ sealed partial class Media : IDisposable
         if(track!=null) sessions.Add(Local);
         string[] sources=[];
         string? source=null;
-        try { (sources,source)=Outputs.Read(); } catch { /* Audio service unavailable. */ }
+        try {WatchOutputs();} catch { /* Periodic snapshots remain available. */ }
+        try { (sources,source)=Outputs.Read(); } catch { UnwatchOutputs(); }
         float? volume=null;
         bool? muted=null;
-        try { (volume,muted)=Audio(); } catch { /* No active render endpoint. */ }
+        try { (volume,muted)=Audio(); } catch { Unwatch(); }
         try
         {
             await SessionsReady();
@@ -88,6 +89,7 @@ sealed partial class Media : IDisposable
                 if(selection==Auto) pinned=null;
             }
             var session=pinned??manager?.GetCurrentSession();
+            var activeSession=choices.FirstOrDefault(p=>p.Value==session).Key;
             if (session!=current)
             {
                 Detach();
@@ -137,7 +139,7 @@ sealed partial class Media : IDisposable
                     MediaPlaybackAutoRepeatMode.Track=>"one", MediaPlaybackAutoRepeatMode.List=>"all",
                     MediaPlaybackAutoRepeatMode.None=>"off", _=>null
                 };
-                return JsonSerializer.Serialize(new {state,title,artist,album,sessions,selection,volume,muted,sources,source,artwork,
+                return JsonSerializer.Serialize(new {state,title,artist,album,sessions,selection,activeSession,volume,muted,sources,source,artwork,
                     duration,position,updated=DateTimeOffset.UtcNow,repeat,shuffle=playback.IsShuffleActive,
                     canShuffle=controls.IsShuffleEnabled,canRepeat=controls.IsRepeatEnabled,
                     seek=controls.IsPlaybackPositionEnabled && duration.HasValue,
