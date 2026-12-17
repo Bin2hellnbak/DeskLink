@@ -79,7 +79,7 @@ sealed class Bridge
             catch { }
         }
         else media.Dispose();
-        return Results.Json(new {revision,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
+        return Results.Json(new {revision,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
             cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
     }
 
@@ -147,7 +147,8 @@ sealed class Bridge
             try
             {
                 if(!Media.Enabled || token!=credential) {ctx.Response.StatusCode=403;return;}
-                await media.PlayAudio(bytes,req.Path=="/v1/media/announce");
+                if(req.Path=="/v1/media/prepare") await media.Prepare(bytes,req.Query["id"].ToString());
+                else await media.PlayAudio(bytes,req.Path=="/v1/media/announce");
                 ctx.Response.StatusCode=204;
             }
             finally {gate.Release();}
@@ -171,7 +172,7 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" &&
-           (ctx.Request.Path=="/v1/media/audio" || ctx.Request.Path=="/v1/media/announce"))
+           (ctx.Request.Path=="/v1/media/prepare" || ctx.Request.Path=="/v1/media/audio" || ctx.Request.Path=="/v1/media/announce"))
         {
             var limit=ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
             if(limit!=null) limit.MaxRequestBodySize=Clip.Limit;
@@ -199,14 +200,23 @@ sealed class Bridge
                 if(image is { } img) await Results.Bytes(img.bytes,img.mime).ExecuteAsync(ctx);
                 else ctx.Response.StatusCode=404;
             }
+            else if(req.Method=="GET" && Media.Enabled && req.Path=="/v1/media/clock")
+                await Results.Json(new {ms=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}).ExecuteAsync(ctx);
+            else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/transport" && req.HasJsonContentType())
+            {
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                deadline.CancelAfter(3000);
+                using var json=await JsonDocument.ParseAsync(req.Body,new(){MaxDepth=1},deadline.Token);
+                ctx.Response.StatusCode=await media.Transport(json.RootElement) ? 204 : 409;
+            }
             else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
                 await Shutdown(ctx);
             else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
                 && action.Value is "/play" or "/pause" or "/previous" or "/next" or "/stop"
-                    or "/session" or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
+                    or "/mode" or "/session" or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
             {
                 JsonElement value=default;
-                if(action.Value is "/session" or "/source" or "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
+                if(action.Value is "/mode" or "/session" or "/source" or "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
                 {
                     if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);

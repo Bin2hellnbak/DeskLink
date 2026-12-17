@@ -164,6 +164,40 @@ try {
     using var announcementState=JsonDocument.Parse(await client.GetStringAsync("state"));
     Check(announcementState.RootElement.GetProperty("media").GetProperty("selection").GetString()=="DeskLink");
     Check((int)(await client.PostAsync("media/stop",null)).StatusCode==204);
+    Check(await SendValue("mode","Night")==204);
+    Check(await SendValue("mode","other")==409);
+    Check(Media.Gains("Night",false).music==.25);
+    Check(Media.Gains("Speech focus",true).music<Media.Gains("Speech focus",false).music);
+    Check(await SendValue("mode","Speech focus")==204);
+    var ticket=Guid.NewGuid().ToString("N");
+    async Task<int> Transport(object body)
+    {
+        using var input=new StringContent(JsonSerializer.Serialize(body),System.Text.Encoding.UTF8,"application/json");
+        using var response=await client.PostAsync("media/transport",input);
+        return (int)response.StatusCode;
+    }
+    Check(await AudioRequest("prepare?id="+ticket,wave.ToArray())==204);
+    using var readyTrack=JsonDocument.Parse(await client.GetStringAsync("state"));
+    Check(readyTrack.RootElement.GetProperty("playback").GetProperty("trackId").ValueKind==JsonValueKind.Null);
+    Check(readyTrack.RootElement.GetProperty("playback").GetProperty("mode").GetString()=="Speech focus");
+    Check(await Transport(new {id="wrong",action="start"})==409);
+    Check(await Transport(new {id=ticket,action="start",at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+60000})==409);
+    var timer=System.Diagnostics.Stopwatch.StartNew();
+    Check(await Transport(new {id=ticket,action="start",at=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+250})==204);
+    Check(timer.ElapsedMilliseconds>=200);
+    Check(await Transport(new {id=ticket,action="pause"})==204);
+    Check(await Transport(new {id=ticket,action="seek",position=1.5})==204);
+    Check(await Transport(new {id=ticket,action="play"})==204);
+    await Task.Delay(1200);
+    using var endedTrack=JsonDocument.Parse(await client.GetStringAsync("state"));
+    Check(endedTrack.RootElement.GetProperty("playback").GetProperty("ended").GetString()==ticket);
+    Check(await Transport(new {id=ticket,action="play"})==409);
+    Check(await AudioRequest("prepare?id="+ticket,wave.ToArray())==204);
+    Check(await Transport(new {id=ticket,action="cancel"})==204);
+    Check(await Transport(new {id=ticket,action="start"})==409);
+    Check(Media.SendSkipKey(true) && Media.SendSkipKey(false));
+    Check(Media.TestKeyCodes.SequenceEqual(new byte[]{0xb0,0xb1}));
+    Console.WriteLine("Timed playback, completion, cancellation, mixes and simulated media keys passed");
     Media.Enabled=false;
     await api.MediaChanged();
     Check(await AudioRequest("audio",wave.ToArray())==404);

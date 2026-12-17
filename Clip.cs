@@ -14,7 +14,7 @@ sealed class Clip : IDisposable
     readonly TaskCompletionSource opened=new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Finished {get;private set;}
     MediaSource? source;
-    public async Task Start(byte[] bytes, Action changed)
+    public async Task Load(byte[] bytes, Action changed)
     {
         var type=bytes switch {
             [82,73,70,70,_,_,_,_,87,65,86,69,..]=>"audio/wav",
@@ -24,6 +24,7 @@ sealed class Clip : IDisposable
             [255, var b,..] when (b&0xe0)==0xe0=>"audio/mpeg",
             _=>throw new InvalidDataException("Unsupported audio")
         };
+        player.AutoPlay=false;
         player.CommandManager.IsEnabled=false;
         player.AudioCategory=MediaPlayerAudioCategory.Media;
 #if TESTING
@@ -48,8 +49,10 @@ sealed class Clip : IDisposable
         player.Source=source;
         await opened.Task.WaitAsync(TimeSpan.FromSeconds(6));
         if(!Media.Enabled) throw new OperationCanceledException();
-        player.Play();
     }
+
+    public void Gain(double value) => player.Volume=value;
+    public void Play() => player.Play();
 
     public (bool playing,double position,double duration) Status()
     {

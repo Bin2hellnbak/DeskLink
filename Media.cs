@@ -142,7 +142,8 @@ sealed partial class Media : IDisposable
                     canShuffle=controls.IsShuffleEnabled,canRepeat=controls.IsRepeatEnabled,
                     seek=controls.IsPlaybackPositionEnabled && duration.HasValue,
                     play=controls.IsPlayEnabled,pause=controls.IsPauseEnabled,stop=controls.IsStopEnabled,
-                    next=controls.IsNextEnabled,previous=controls.IsPreviousEnabled});
+                    next=controls.IsNextEnabled || selection==Auto || manager?.GetCurrentSession()==session,
+                    previous=controls.IsPreviousEnabled || selection==Auto || manager?.GetCurrentSession()==session});
             }
         }
         catch {Detach();}
@@ -155,12 +156,20 @@ sealed partial class Media : IDisposable
                 sessions,selection,sources,source,volume,muted,status.position,status.duration,updated=DateTimeOffset.UtcNow,
                 play=true,pause=true,stop=true,seek=status.duration>0});
         }
-        return JsonSerializer.Serialize(new {state="idle",sessions,selection,volume,muted,sources,source});
+        return JsonSerializer.Serialize(new {state="idle",next=selection==Auto,previous=selection==Auto,sessions,selection,volume,muted,sources,source});
     }
 
     public async Task<bool> Command(string command,JsonElement value)
     {
         if (!Enabled) return false;
+        if(command=="mode")
+        {
+            string? requested=value.GetString();
+            if(requested is not ("Standard" or "Night" or "Speech focus")) return false;
+            mode=requested;
+            Mix();
+            return true;
+        }
         if(command=="source") return Outputs.Select(value.GetString());
         if(command is "volume" or "mute" or "up" or "down")
         {
@@ -169,8 +178,13 @@ sealed partial class Media : IDisposable
         }
         Cleanup();
         if(command=="session") return Pick(value.GetString());
-        if(selection==Local && track!=null) return track.Control(command,value);
-        if((pinned??manager?.GetCurrentSession()) is not Session session) return false;
+        if(selection==Local && track!=null)
+        {
+            if(command=="stop") trackId=ended=null;
+            return track.Control(command,value);
+        }
+        if((pinned??manager?.GetCurrentSession()) is not Session session)
+            return selection==Auto && (command is "next" or "previous") && SendSkipKey(command=="next");
         if(command=="seek")
         {
             var line=session.GetTimelineProperties();
@@ -183,8 +197,8 @@ sealed partial class Media : IDisposable
             "play"=>await session.TryPlayAsync(),
             "pause"=>await session.TryPauseAsync(),
             "stop"=>await session.TryStopAsync(),
-            "next"=>await session.TrySkipNextAsync(),
-            "previous"=>await session.TrySkipPreviousAsync(),
+            "next"=>await Skip(session,true),
+            "previous"=>await Skip(session,false),
             "shuffle"=>await session.TryChangeShuffleActiveAsync(value.GetBoolean()),
             "repeat"=>await session.TryChangeAutoRepeatModeAsync(value.GetString() switch {
                 "off"=>MediaPlaybackAutoRepeatMode.None,"one"=>MediaPlaybackAutoRepeatMode.Track,

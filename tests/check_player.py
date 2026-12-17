@@ -18,6 +18,7 @@ class Feature(IntFlag):
     SELECT_SOURCE = 2048
     TURN_ON, TURN_OFF = 4096, 8192
     PLAY_MEDIA, BROWSE_MEDIA, MEDIA_ANNOUNCE = 16384, 32768, 65536
+    CLEAR_PLAYLIST, MEDIA_ENQUEUE, SELECT_SOUND_MODE, GROUPING, SEARCH_MEDIA = 131072,262144,524288,1048576,2097152
     SEEK, SHUFFLE_SET, REPEAT_SET = 256, 512, 1024
 
 class State(str):
@@ -33,7 +34,7 @@ class ColorMode:
 
 def entity(file, name):
     source = (folder / file).read_text(encoding="utf-8-sig")
-    env = dict(DeskEntity=DeskEntity, SelectEntity=object, MediaPlayerEntity=object, LightEntity=object,
+    env = dict(callback=lambda f:f, media_source=SimpleNamespace(), DeskEntity=DeskEntity, SelectEntity=object, MediaPlayerEntity=object, LightEntity=object,
                State=State, Feature=Feature, TURN_ON_EVENT="desklink_turn_on_requested", ColorMode=ColorMode)
     exec(source[source.index("class " + name):], env)
     return env[name]()

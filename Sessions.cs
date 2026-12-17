@@ -78,9 +78,11 @@ sealed partial class Media
 
     void Cleanup()
     {
-        if(announcement?.Finished==true){announcement.Dispose();announcement=null;}
+        if(prepared!=null && Environment.TickCount64>=expires) DiscardPrepared();
+        if(announcement?.Finished==true){announcement.Dispose();announcement=null;Mix();}
         if(track?.Finished==true)
         {
+            ended=trackId;trackId=null;
             track.Dispose();track=null;
             if(selection==Local) selection=Auto;
         }
@@ -89,10 +91,12 @@ sealed partial class Media
     public async Task PlayAudio(byte[] bytes,bool announce)
     {
         var next=new Clip();
-        try {await next.Start(bytes,Signal);}
+        try {await next.Load(bytes,Signal);}
         catch {next.Dispose();throw;}
         if(announce){announcement?.Dispose();announcement=next;}
-        else {track?.Dispose();track=next;selection=Local;pinned=null;}
+        else {track?.Dispose();track=next;selection=Local;pinned=null;trackId=ended=null;}
+        Mix();
+        next.Play();
         Signal();
     }
 
@@ -117,6 +121,8 @@ sealed partial class Media
             manager=null;
         }
         Unwatch();
+        DiscardPrepared();
+        ended=trackId=null;
         track?.Dispose();track=null;
         announcement?.Dispose();announcement=null;
         selection=Auto;pinned=null;

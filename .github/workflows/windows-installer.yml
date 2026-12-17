@@ -34,6 +34,8 @@ jobs:
           $p = Start-Process $setup -ArgumentList "/PORTABLE=1 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=$compiler" -Wait -PassThru
           if ($p.ExitCode) { throw 'Compiler setup failed' }
           ./installer/build.ps1 -Compiler "$compiler\ISCC.exe"
+          python tests/check_queue.py
+          if ($LASTEXITCODE) { throw 'Queue tests failed' }
           python tests/check_player.py
           if ($LASTEXITCODE) { throw 'Integration tests failed' }
           $asset = 'bin/Setup/DeskLink-Setup-x64.exe'

@@ -1,4 +1,9 @@
 from datetime import datetime
+from dataclasses import replace
+from urllib.parse import unquote, urlsplit
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from .playback import Queue
 
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
@@ -13,12 +18,91 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class Player(DeskEntity, MediaPlayerEntity):
+    async def async_added_to_hass(self):
+        self.queue = Queue(self)
+        await super().async_added_to_hass()
+        self.hass.data.setdefault("desklink_players", set()).add(self)
+
+    async def async_will_remove_from_hass(self):
+        self.hass.data["desklink_players"].discard(self)
+        await self.queue.leave(self, removing=True)
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _handle_coordinator_update(self):
+        self.queue.observe(self)
+        super()._handle_coordinator_update()
+
+    @property
+    def playback(self):
+        return self.coordinator.data.get("playback") or {}
+
+    @property
+    def local(self):
+        return bool(self.playback.get("trackId") and
+                    self.playback["trackId"] == self.queue.token and
+                    (self.value or {}).get("selection") == "DeskLink")
+
+    @property
+    def group_members(self):
+        if not hasattr(self, "queue") or len(self.queue.players) < 2:
+            return None
+        return [p.entity_id for p in self.queue.players]
+
+    async def async_join_players(self, group_members):
+        registry = {p.entity_id: p for p in self.hass.data["desklink_players"]}
+        new = []
+        for entity_id in dict.fromkeys(group_members):
+            player = registry.get(entity_id)
+            if player is None or not player.available or not player.playback:
+                raise HomeAssistantError("Select online DeskLink players with media sharing enabled")
+            if player not in self.queue.players:
+                new.append(player)
+        if new:
+            await self.queue.join(new)
+
+    async def async_unjoin_player(self):
+        await self.queue.leave(self)
+
+    @property
+    def sound_mode_list(self):
+        return ["Standard", "Night", "Speech focus"] if self.playback else None
+
+    @property
+    def sound_mode(self):
+        return self.playback.get("mode")
+
+    async def async_select_sound_mode(self, sound_mode):
+        await self.send("media/mode", {"value": sound_mode})
+
+    async def async_clear_playlist(self):
+        async with self.queue.lock:
+            self.queue.clear()
+
+    @property
+    def extra_state_attributes(self):
+        if not self.playback or not hasattr(self, "queue"):
+            return {}
+        return {"queued_tracks": len(self.queue.pending)}
+
+    async def async_search_media(self, query):
+        root = query.media_content_id or "media-source://media_source"
+        results = await media_source.async_search_media(self.hass, root, query)
+        return replace(results, result=[
+            item for item in results.result
+            if item.can_expand or str(item.media_content_type).startswith("audio/")
+        ])
+
     @property
     def state(self):
         return State(self.value["state"]) if self.value else None
 
     @property
     def media_title(self):
+        if self.local and self.queue.item and self.queue.item.startswith(("media-source://", "/media/", "/local/")):
+            title = unquote(urlsplit(self.queue.item).path.rsplit("/", 1)[-1])
+            if title:
+                return title
         return (self.value or {}).get("title") or None
 
     @property
@@ -37,6 +121,12 @@ class Player(DeskEntity, MediaPlayerEntity):
             flags |= Feature.TURN_ON | Feature.TURN_OFF
         if self.coordinator.data.get("audio") and self.value:
             flags |= Feature.PLAY_MEDIA | Feature.BROWSE_MEDIA | Feature.MEDIA_ANNOUNCE
+            if self.playback:
+                flags |= Feature.CLEAR_PLAYLIST | Feature.MEDIA_ENQUEUE | Feature.SELECT_SOUND_MODE | Feature.GROUPING
+            if hasattr(Feature, "SEARCH_MEDIA") and hasattr(media_source, "async_search_media"):
+                flags |= Feature.SEARCH_MEDIA
+        if self.local:
+            flags |= Feature.PREVIOUS_TRACK | Feature.NEXT_TRACK
         if self.source_list:
             flags |= Feature.SELECT_SOURCE
         if self.volume_level is not None:
@@ -66,6 +156,9 @@ class Player(DeskEntity, MediaPlayerEntity):
 
     async def async_play_media(self, media_type, media_id, **kwargs):
         announce = bool(kwargs.get("announce")) or media_id.startswith("media-source://tts/") or "/api/tts_proxy/" in media_id
+        if self.playback:
+            await self.queue.submit(media_id, ("add" if kwargs.get("enqueue") is True else kwargs.get("enqueue") or "replace"), announce)
+            return
         async with self.coordinator.audio_lock:
             data = await fetch_audio(self.hass, self.entity_id, media_id)
             await self.send("media/announce" if announce else "media/audio", data)
@@ -87,15 +180,27 @@ class Player(DeskEntity, MediaPlayerEntity):
         await self.send("media/source", {"value": source})
 
     async def async_media_play(self):
+        if self.local:
+            await self.queue.control("play")
+            return
         await self.send("media/play", {})
 
     async def async_media_pause(self):
+        if self.local:
+            await self.queue.control("pause")
+            return
         await self.send("media/pause", {})
 
     async def async_media_next_track(self):
+        if self.local:
+            await self.queue.advance()
+            return
         await self.send("media/next", {})
 
     async def async_media_previous_track(self):
+        if self.local:
+            await self.queue.advance(previous=True)
+            return
         await self.send("media/previous", {})
 
     @property
@@ -119,6 +224,9 @@ class Player(DeskEntity, MediaPlayerEntity):
         await self.send("media/down", {})
 
     async def async_media_stop(self):
+        if self.local:
+            await self.queue.control("stop")
+            return
         await self.send("media/stop", {})
 
     @property
@@ -156,6 +264,9 @@ class Player(DeskEntity, MediaPlayerEntity):
             return None, None
 
     async def async_media_seek(self, position):
+        if self.local:
+            await self.queue.control("seek", position=position)
+            return
         await self.send("media/seek", {"value": position})
 
     async def async_set_shuffle(self, shuffle):

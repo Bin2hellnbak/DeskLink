@@ -37,6 +37,16 @@ The main player uses the Windows device name. Existing entity IDs and custom nam
 
 Windows media and volume changes notify Home Assistant over a waiting HTTPS request. A heartbeat refreshes other readings about every 14 seconds while idle. Offline or older app versions use five-second polling. Updating both components is required for the new functions.
 
+## Queue, groups and sound modes
+
+Update both the Windows app and the HACS integration to 2.7 or newer.
+
+- **Queue** uses the Home Assistant Play media action. Choose Replace to start over, Add to append, Next to insert after this track, or Play to start now and keep upcoming tracks. The first item starts immediately. Clear playlist removes the upcoming tracks and history while the current audio finishes. Stop ends the queue. Home Assistant keeps the queue in memory with up to 100 pending items and 100 previous items. It fetches the next file only when needed.
+- **Next and Previous** move through that queue. Previous restarts the first item and Next ends playback at the end of the queue. For other players, DeskLink uses Windows session controls. In Automatic mode it can also send the corresponding Windows media key if native skipping is unavailable. A pinned background session never falls back to a global key. App support varies.
+- **Sound mode** affects only DeskLink audio. Standard plays at normal gain. Night lowers music and announcement volume. Speech focus lowers music while an announcement plays. These settings do not affect Windows master volume or third-party apps.
+- **Join** two or more online DeskLink media players with the Home Assistant Join action, then use Play media. DeskLink buffers the file on each PC and coordinates playback with a shared start time. Joining during playback reloads the current file at the current position. Use Unjoin to disconnect a PC. Volume, output, sound mode and power remain per PC. Network latency, buffering and different sound hardware can produce audible differences. Groups and queues reset when Home Assistant restarts. Other apps' audio is never captured or rebroadcast.
+- **Search media** looks up Home Assistant audio files by name where the installed Home Assistant version and media provider support native search. It defaults to the local media library. The results exclude video and image files.
+
 ## PC power controls
 
 Use the existing DeskLink media player. Turning it **off** requests immediate, normal Windows shutdown through the paired API. Windows can prompt for unsaved work. **Stop** still stops playback only. Anyone with the pairing key and local access can request shutdown when Media player is enabled. Protect the key and review any existing automation that turns off groups of players.
@@ -65,7 +75,7 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{audio,announce,session,play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1
@@ -73,6 +83,7 @@ Only local IPv4 and loopback requests are accepted. The API permits GET /v1/stat
     dotnet publish -c Release -r win-x64 --self-contained true -o bin/Desktop
     dotnet run --project tests
     python tests/check_player.py
+    python tests/check_queue.py
     python tests/check_audio.py  # requires aiohttp
 
 Tests use port 48527. They use temporary credentials and isolated lighting settings. The Python checks use stand-ins for Home Assistant.
