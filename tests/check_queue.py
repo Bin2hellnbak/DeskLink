@@ -50,7 +50,7 @@ class Results:
 audio = SimpleNamespace(can_expand=False, media_content_type="audio/mpeg")
 video = SimpleNamespace(can_expand=False, media_content_type="video/mp4")
 search = AsyncMock(return_value=Results([audio,video]))
-env = dict(asyncio=asyncio, time=time, uuid4=uuid4, HomeAssistantError=Error,
+env = dict(State=str, asyncio=asyncio, time=time, uuid4=uuid4, HomeAssistantError=Error,
            fetch_audio=AsyncMock(return_value=b"sound"), replace=replace,
            media_source=SimpleNamespace(async_search_media=search),
            DeskEntity=Entity, MediaPlayerEntity=object, unquote=unquote, urlsplit=urlsplit,
@@ -92,6 +92,11 @@ async def check():
     assert len(tasks)==1 and a.media_title=="b.mp3" and a.queue.pending==["/media/c.mp3"]
     await a.async_clear_playlist()
     assert a.queue.pending==a.queue.history==[] and b.media_title=="b.mp3"
+    await b.async_media_play_pause()
+    assert a.log[-1][1]["action"]==b.log[-1][1]["action"]=="pause"
+    b.value["state"]="paused"
+    await b.async_media_play_pause()
+    assert a.log[-1][1]["action"]==b.log[-1][1]["action"]=="play"
     await b.async_media_pause()
     assert a.log[-1][1]["action"]=="pause"
     b.fail=True

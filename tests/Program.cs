@@ -133,6 +133,10 @@ try {
     Console.WriteLine("Media disabled and invalid payload checks passed");
     var sessions=player.GetProperty("sessions").EnumerateArray().Select(e=>e.GetString()).ToArray();
     Check(sessions.Contains("Automatic"));
+    Check(player.GetProperty("playPause").GetBoolean());
+    Check((int)(await client.PostAsync("media/play_pause",null)).StatusCode==204);
+    Check(Media.TestKeyCodes.SequenceEqual(new byte[]{0xb3}));
+    Media.TestKeyCodes.Clear();
     Check(await SendValue("session","invalid-session")==409);
     var wait=client.GetAsync("changes?since="+now.RootElement.GetProperty("revision").GetInt64());
     if(sessions.Length>1) Check(await SendValue("session",sessions[1]!)==204);
@@ -159,6 +163,8 @@ try {
     Check(await AudioRequest("audio",wave.ToArray())==204);
     using var trackState=JsonDocument.Parse(await client.GetStringAsync("state"));
     Check(trackState.RootElement.GetProperty("media").GetProperty("selection").GetString()=="DeskLink");
+    Check((int)(await client.PostAsync("media/play_pause",null)).StatusCode==409);
+    Check(Media.TestKeyCodes.Count==0);
     Check((int)(await client.PostAsync("media/pause",null)).StatusCode==204);
     Check(await AudioRequest("announce",wave.ToArray())==204);
     using var announcementState=JsonDocument.Parse(await client.GetStringAsync("state"));
@@ -200,6 +206,8 @@ try {
     Console.WriteLine("Timed playback, completion, cancellation, mixes and simulated media keys passed");
     Media.Enabled=false;
     await api.MediaChanged();
+    Check((int)(await client.PostAsync("media/play_pause",null)).StatusCode==404);
+    Check(Media.TestKeyCodes.Count==2);
     Check(await AudioRequest("audio",wave.ToArray())==404);
     Check(await AudioRequest("announce",wave.ToArray())==404);
     Console.WriteLine("Silent WAV, transport, announcement and sharing toggle passed");

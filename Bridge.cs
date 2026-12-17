@@ -212,7 +212,7 @@ sealed class Bridge
             else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
                 await Shutdown(ctx);
             else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
-                && action.Value is "/play" or "/pause" or "/previous" or "/next" or "/stop"
+                && action.Value is "/play" or "/pause" or "/play_pause" or "/previous" or "/next" or "/stop"
                     or "/mode" or "/session" or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
             {
                 JsonElement value=default;

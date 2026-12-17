@@ -141,6 +141,8 @@ sealed partial class Media : IDisposable
                     duration,position,updated=DateTimeOffset.UtcNow,repeat,shuffle=playback.IsShuffleActive,
                     canShuffle=controls.IsShuffleEnabled,canRepeat=controls.IsRepeatEnabled,
                     seek=controls.IsPlaybackPositionEnabled && duration.HasValue,
+                    playPause=selection==Auto || controls.IsPlayPauseToggleEnabled ||
+                        (state=="playing" ? controls.IsPauseEnabled : controls.IsPlayEnabled),
                     play=controls.IsPlayEnabled,pause=controls.IsPauseEnabled,stop=controls.IsStopEnabled,
                     next=controls.IsNextEnabled || selection==Auto || manager?.GetCurrentSession()==session,
                     previous=controls.IsPreviousEnabled || selection==Auto || manager?.GetCurrentSession()==session});
@@ -156,7 +158,7 @@ sealed partial class Media : IDisposable
                 sessions,selection,sources,source,volume,muted,status.position,status.duration,updated=DateTimeOffset.UtcNow,
                 play=true,pause=true,stop=true,seek=status.duration>0});
         }
-        return JsonSerializer.Serialize(new {state="idle",next=selection==Auto,previous=selection==Auto,sessions,selection,volume,muted,sources,source});
+        return JsonSerializer.Serialize(new {state="idle",playPause=selection==Auto,next=selection==Auto,previous=selection==Auto,sessions,selection,volume,muted,sources,source});
     }
 
     public async Task<bool> Command(string command,JsonElement value)
@@ -175,6 +177,17 @@ sealed partial class Media : IDisposable
         {
             Audio(command,value);
             return true;
+        }
+        // The combined widget action is one key press, independent of cached state.
+        // Never redirect a pinned or just-ended local track to another application.
+        if(command=="play_pause")
+        {
+            if(selection==Auto) return SendMediaKey(0xb3); // VK_MEDIA_PLAY_PAUSE
+            if(pinned is not Session target) return false;
+            var info=target.GetPlaybackInfo();
+            if(info.Controls.IsPlayPauseToggleEnabled) return await target.TryTogglePlayPauseAsync();
+            return info.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+                ? await target.TryPauseAsync() : await target.TryPlayAsync();
         }
         Cleanup();
         if(command=="session") return Pick(value.GetString());

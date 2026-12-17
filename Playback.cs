@@ -112,8 +112,11 @@ sealed partial class Media
     internal static readonly List<byte> TestKeyCodes=new();
 #endif
     internal static bool SendSkipKey(bool forward)
+        => SendMediaKey(forward ? (byte)0xb0 : (byte)0xb1);
+
+    static bool SendMediaKey(byte key)
     {
-        byte key=forward ? (byte)0xb0 : (byte)0xb1;
+        if(!Enabled) return false;
 #if TESTING
         TestKeyCodes.Add(key);
 #else

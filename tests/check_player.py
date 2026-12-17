@@ -43,6 +43,16 @@ player = entity("media_player.py", "Player")
 player.value = {"state":"playing","title":"Demo","pause":True}
 assert player.state == "playing" and player.media_title == "Demo"
 assert player.supported_features == Feature.PAUSE
+asyncio.run(player.async_media_play_pause())
+assert player.sent == ("media/pause", {})
+for status in ("idle", "playing", "paused"):
+    player.value = {"state": status, "playPause": True}
+    assert player.supported_features == Feature.PLAY | Feature.PAUSE
+    asyncio.run(player.async_media_play_pause())
+    assert player.sent == ("media/play_pause", {})
+player.value = {"state":"paused","play":True}
+asyncio.run(player.async_media_play_pause())
+assert player.sent == ("media/play", {})
 asyncio.run(player.async_media_pause())
 assert player.sent == ("media/pause", {})
 player.value = {"state":"idle","volume":0.0,"muted":False}

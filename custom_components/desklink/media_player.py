@@ -127,6 +127,9 @@ class Player(DeskEntity, MediaPlayerEntity):
                 flags |= Feature.SEARCH_MEDIA
         if self.local:
             flags |= Feature.PREVIOUS_TRACK | Feature.NEXT_TRACK
+        # HA gates media_play_pause on both bits, even for toggle-only players.
+        if (self.value or {}).get("playPause"):
+            flags |= Feature.PLAY | Feature.PAUSE
         if self.source_list:
             flags |= Feature.SELECT_SOURCE
         if self.volume_level is not None:
@@ -178,6 +181,14 @@ class Player(DeskEntity, MediaPlayerEntity):
 
     async def async_select_source(self, source):
         await self.send("media/source", {"value": source})
+
+    async def async_media_play_pause(self):
+        if (self.value or {}).get("playPause"):
+            await self.send("media/play_pause", {})
+        elif self.state == "playing":
+            await self.async_media_pause()
+        else:
+            await self.async_media_play()
 
     async def async_media_play(self):
         if self.local:
