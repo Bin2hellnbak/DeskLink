@@ -30,7 +30,7 @@ using(var media=new Media()){
 
 
 var api=new Bridge();
-using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(35));
+using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(70));
 var ready=new TaskCompletionSource();
 var server=Task.Run(()=>api.Run(s=>{Console.WriteLine(s);if(s.StartsWith("Discoverable")) ready.TrySetResult();},stop.Token));
 try {
@@ -131,6 +131,44 @@ try {
         Console.WriteLine("Artwork: "+image.StatusCode);
     }
     Console.WriteLine("Media disabled and invalid payload checks passed");
+    var sessions=player.GetProperty("sessions").EnumerateArray().Select(e=>e.GetString()).ToArray();
+    Check(sessions.Contains("Automatic"));
+    Check(await SendValue("session","invalid-session")==409);
+    var wait=client.GetAsync("changes?since="+now.RootElement.GetProperty("revision").GetInt64());
+    if(sessions.Length>1) Check(await SendValue("session",sessions[1]!)==204);
+    Check(await SendValue("session","Automatic")==204);
+    Check((int)(await wait.WaitAsync(TimeSpan.FromSeconds(3))).StatusCode==204);
+    Console.WriteLine("Live change notification and session selection passed");
+
+    async Task<int> AudioRequest(string route,byte[] data)
+    {
+        using var input=new ByteArrayContent(data);
+        input.Headers.ContentType=new("application/octet-stream");
+        using var response=await client.PostAsync("media/"+route,input);
+        return (int)response.StatusCode;
+    }
+    Check(await AudioRequest("audio",new byte[32])==400);
+    // Silent PCM WAV, also muted in the TESTING build.
+    using var wave=new MemoryStream();
+    using(var w=new BinaryWriter(wave,System.Text.Encoding.ASCII,true))
+    {
+        w.Write("RIFF"u8);w.Write(64036);w.Write("WAVEfmt "u8);w.Write(16);
+        w.Write((short)1);w.Write((short)1);w.Write(16000);w.Write(32000);
+        w.Write((short)2);w.Write((short)16);w.Write("data"u8);w.Write(64000);w.Write(new byte[64000]);
+    }
+    Check(await AudioRequest("audio",wave.ToArray())==204);
+    using var trackState=JsonDocument.Parse(await client.GetStringAsync("state"));
+    Check(trackState.RootElement.GetProperty("media").GetProperty("selection").GetString()=="DeskLink");
+    Check((int)(await client.PostAsync("media/pause",null)).StatusCode==204);
+    Check(await AudioRequest("announce",wave.ToArray())==204);
+    using var announcementState=JsonDocument.Parse(await client.GetStringAsync("state"));
+    Check(announcementState.RootElement.GetProperty("media").GetProperty("selection").GetString()=="DeskLink");
+    Check((int)(await client.PostAsync("media/stop",null)).StatusCode==204);
+    Media.Enabled=false;
+    await api.MediaChanged();
+    Check(await AudioRequest("audio",wave.ToArray())==404);
+    Check(await AudioRequest("announce",wave.ToArray())==404);
+    Console.WriteLine("Silent WAV, transport, announcement and sharing toggle passed");
     api.Revoke();
     Check((int)(await client.GetAsync("state")).StatusCode==401);
     Console.WriteLine("HTTPS, pin, auth, control, metrics and revocation passed");

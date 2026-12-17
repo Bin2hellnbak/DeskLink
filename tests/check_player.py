@@ -17,6 +17,7 @@ class Feature(IntFlag):
     VOLUME_SET, VOLUME_STEP, VOLUME_MUTE, STOP = 16, 32, 64, 128
     SELECT_SOURCE = 2048
     TURN_ON, TURN_OFF = 4096, 8192
+    PLAY_MEDIA, BROWSE_MEDIA, MEDIA_ANNOUNCE = 16384, 32768, 65536
     SEEK, SHUFFLE_SET, REPEAT_SET = 256, 512, 1024
 
 class State(str):
@@ -32,7 +33,7 @@ class ColorMode:
 
 def entity(file, name):
     source = (folder / file).read_text(encoding="utf-8-sig")
-    env = dict(DeskEntity=DeskEntity, MediaPlayerEntity=object, LightEntity=object,
+    env = dict(DeskEntity=DeskEntity, SelectEntity=object, MediaPlayerEntity=object, LightEntity=object,
                State=State, Feature=Feature, TURN_ON_EVENT="desklink_turn_on_requested", ColorMode=ColorMode)
     exec(source[source.index("class " + name):], env)
     return env[name]()
@@ -91,7 +92,8 @@ class UpdateFailed(Exception):
     pass
 
 code = (folder / "__init__.py").read_text(encoding="utf-8-sig")
-ns = dict(DataUpdateCoordinator=object, Unreachable=Unreachable, Offline=Offline, UpdateFailed=UpdateFailed)
+from datetime import timedelta
+ns = dict(timedelta=timedelta, asyncio=asyncio, DataUpdateCoordinator=object, Unreachable=Unreachable, Offline=Offline, UpdateFailed=UpdateFailed)
 exec(code[code.index("class Coordinator("):code.index("class DeskEntity(")], ns)
 coord = object.__new__(ns["Coordinator"])
 coord.preference = SimpleNamespace(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
@@ -148,3 +150,40 @@ assert labels["device_automation"]["trigger_type"][config["type"]] == "Device is
 bound = event.async_attach_trigger.await_args.args[1]
 assert bound["event_type"] == "desklink_turn_on_requested" and bound["event_data"] == {"device_id":"device1"}
 print("Power, device trigger, offline startup, reconnect and auth error checks passed")
+
+# Verify the primary player display name, session picker, TTS routing and change listener.
+audio_player = entity("media_player.py", "Player")
+audio_player.hass = object()
+audio_player.entity_id = "media_player.office"
+audio_player.coordinator = SimpleNamespace(data={"audio": True}, audio_lock=asyncio.Lock())
+audio_player.value = {"state":"idle"}
+assert audio_player.supported_features == Feature.PLAY_MEDIA | Feature.BROWSE_MEDIA | Feature.MEDIA_ANNOUNCE
+audio_player.async_play_media.__globals__["fetch_audio"] = AsyncMock(return_value=b"sound")
+asyncio.run(audio_player.async_play_media("music", "/media/example.mp3"))
+assert audio_player.sent == ("media/audio", b"sound")
+asyncio.run(audio_player.async_play_media("music", "media-source://tts/cloud?message=test"))
+assert audio_player.sent == ("media/announce", b"sound")
+asyncio.run(audio_player.async_play_media("music", "/local/bell.wav", announce=True))
+assert audio_player.sent == ("media/announce", b"sound")
+source = (folder / "media_player.py").read_text(encoding="utf-8-sig")
+registry = dict(Player=lambda *args: args)
+exec(source[source.index("async def async_setup_entry"):source.index("class Player")], registry)
+entities = []
+asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
+assert entities == [(coord, "media", None)]
+picker = entity("select.py", "SessionPicker")
+picker.coordinator = SimpleNamespace(data={"media":{"sessions":["Automatic","Music"],"selection":"Automatic"}})
+assert picker.options == ["Automatic","Music"] and picker.current_option == "Automatic"
+asyncio.run(picker.async_select_option("Music"))
+assert picker.sent == ("media/session", {"value":"Music"})
+coord.data = {"revision": 4}
+coord.last_update_success = True
+coord.api.request = AsyncMock(return_value=None)
+coord.async_refresh = AsyncMock(side_effect=asyncio.CancelledError)
+try:
+    asyncio.run(coord.listen())
+except asyncio.CancelledError:
+    pass
+coord.api.request.assert_awaited_once_with("changes?since=4")
+coord.async_refresh.assert_awaited_once()
+print("Primary entity, session selection, audio, announcements and live updates passed")

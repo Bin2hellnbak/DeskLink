@@ -1,13 +1,15 @@
 from datetime import datetime
 
+from homeassistant.components import media_source
 from homeassistant.components.media_player import (
     MediaPlayerEntity, MediaPlayerEntityFeature as Feature, MediaPlayerState as State,
 )
 from . import DeskEntity, Offline, TURN_ON_EVENT
+from .audio import fetch_audio
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([Player(entry.runtime_data, "media", "Media player")])
+    async_add_entities([Player(entry.runtime_data, "media", None)])
 
 
 class Player(DeskEntity, MediaPlayerEntity):
@@ -33,6 +35,8 @@ class Player(DeskEntity, MediaPlayerEntity):
         # Home Assistant requires both flags for media_player.toggle.
         if self.state == State.OFF or self.coordinator.data.get("shutdown"):
             flags |= Feature.TURN_ON | Feature.TURN_OFF
+        if self.coordinator.data.get("audio") and self.value:
+            flags |= Feature.PLAY_MEDIA | Feature.BROWSE_MEDIA | Feature.MEDIA_ANNOUNCE
         if self.source_list:
             flags |= Feature.SELECT_SOURCE
         if self.volume_level is not None:
@@ -53,6 +57,18 @@ class Player(DeskEntity, MediaPlayerEntity):
     @property
     def source(self):
         return (self.value or {}).get("source")
+
+    async def async_browse_media(self, media_content_type=None, media_content_id=None):
+        return await media_source.async_browse_media(
+            self.hass, media_content_id,
+            content_filter=lambda item: str(item.media_content_type).startswith("audio/"),
+        )
+
+    async def async_play_media(self, media_type, media_id, **kwargs):
+        announce = bool(kwargs.get("announce")) or media_id.startswith("media-source://tts/") or "/api/tts_proxy/" in media_id
+        async with self.coordinator.audio_lock:
+            data = await fetch_audio(self.hass, self.entity_id, media_id)
+            await self.send("media/announce" if announce else "media/audio", data)
 
     async def async_turn_on(self):
         # Runs entirely in HA. No call to the powered-down PC.

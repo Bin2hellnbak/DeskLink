@@ -21,9 +21,21 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 1. Launch DeskLink on Windows. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app** or **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Use **Start at sign-in** to choose Off, Standard or High priority.
 2. If you installed with HACS, skip to step 3. For manual installation, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
 3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
-4. Switch **Media player** on to share playback state, title, artist, album, artwork, position, duration, shuffle and repeat status and share active audio output names and control the default output, volume, playback and PC shutdown. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
+4. Switch **Media player** on to share playback state, title, artist, album, artwork, position, duration, shuffle and repeat status and share available media session and audio output names and control the default output, volume, playback and PC shutdown. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
 
 Use a trusted LAN. Both devices must share an IPv4 subnet with multicast enabled. If discovery fails, check guest isolation, VPNs and host firewalls. The Windows executable needs incoming mDNS (UDP 5353) and HTTPS (TCP 48526) on the trusted network. Scope firewall access to the local subnet and private profile. Never forward these ports to the Internet. DeskLink does not edit firewall policy. Network changes are checked every 30 seconds.
+
+## Play audio and pick a session
+
+The main player uses the Windows device name. Existing entity IDs and custom names are preserved. To restore the default name after a manual rename, clear the custom name in Home Assistant.
+
+- **Media session** is a separate select entity on the same device. Automatic follows Windows. Pick a listed player to control that session instead. If it closes, DeskLink falls back to Automatic. Only applications exposing Windows media controls appear.
+- **Source** continues to choose the Windows sound output.
+- **Play media** opens the Home Assistant audio library. Use a local MP3 or WAV, or another supported file up to 32 MiB. During playback the session selector switches to DeskLink. You can pause, resume, stop or seek. After the track ends, Automatic resumes.
+- **TTS** uses Home Assistant's Speak action. Choose your configured TTS provider and select the PC as the media player. Speech and audio sent with announce enabled use a separate player over the current output. A new announcement replaces any previous announcement.
+- **Direct audio URLs** must match a trusted prefix in Home Assistant's `allowlist_external_urls`. Use a direct file address without redirects. Home Assistant fetches the file, then sends the bytes over the paired connection. DeskLink never opens the URL. Live radio, streaming playlists and DRM are unsupported.
+
+Windows media and volume changes notify Home Assistant over a waiting HTTPS request. A heartbeat refreshes other readings about every 14 seconds while idle. Offline or older app versions use five-second polling. Updating both components is required for the new functions.
 
 ## PC power controls
 
@@ -45,7 +57,7 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 ## Entities
 
-- CPU usage between samples, physical memory usage and uptime since boot. Home Assistant polls all state together every five seconds.
+- CPU usage between samples, physical memory usage and uptime since boot. Readings share a single state request.
 - Dynamic Lighting toggles the Windows feature. Off may return LEDs to firmware control. Brightness maps to 0–100. RGB selects solid colour and disables accent sync. Commands update corresponding settings across saved device profiles. The adapter uses undocumented HKCU Software/Microsoft/Lighting values and broadcasts WM_SETTINGCHANGE. Reported values describe Windows settings. Physical output depends on drivers and app overrides. Restore accent sync or effects in Windows Settings.
 - Media player follows the active Windows system media session. Use **Source** on the media player to select an active Windows playback device, even while idle. The device list and current selection update on the next poll. This changes the console and multimedia defaults, leaving the separate communications role alone. Apps pinned to a specific device may keep using it. Windows switching uses the undocumented IPolicyConfig interface. The volume slider, 5% steps and mute affect the default Windows multimedia output, including other apps, even when idle. Play, pause, stop, previous, next, seek, shuffle and repeat depend on the application. Track artwork is fetched on demand over authenticated HTTPS (JPEG or PNG up to 2 MiB). There is no streaming or application launching.
 
@@ -53,7 +65,7 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{audio,announce,session,play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1
@@ -61,5 +73,6 @@ Only local IPv4 and loopback requests are accepted. The API permits GET /v1/stat
     dotnet publish -c Release -r win-x64 --self-contained true -o bin/Desktop
     dotnet run --project tests
     python tests/check_player.py
+    python tests/check_audio.py  # requires aiohttp
 
 Tests use port 48527. They use temporary credentials and isolated lighting settings. The Python checks use stand-ins for Home Assistant.

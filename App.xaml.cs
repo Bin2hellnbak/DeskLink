@@ -96,14 +96,15 @@ public partial class App : Application
         var player=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
         var label=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
         label.Children.Add(new TextBlock {Text="Media player",FontSize=16});
-        label.Children.Add(new TextBlock {Text="Playback, audio outputs and PC shutdown",FontSize=12,Opacity=.75});
+        label.Children.Add(new TextBlock {Text="Playback, announcements and PC shutdown",FontSize=12,Opacity=.75});
         player.Children.Add(label);
         player.Children.Add(toggle);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle,"Media player");
-        toggle.Toggled+=(_,_)=>{
+        toggle.Toggled+=async (_,_)=>{
             if(toggle.IsOn==Media.Enabled) return;
             try {
                 Media.Enable(toggle.IsOn);
+                await bridge.MediaChanged();
 
             } catch { toggle.IsOn=Media.Enabled;status.Text="Could not save media settings."; }
         };

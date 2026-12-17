@@ -8,7 +8,7 @@ using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 
 namespace DeskLink;
 
-sealed class Media : IDisposable
+sealed partial class Media : IDisposable
 {
     static readonly string Flag = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskLink","media.enabled");
     public static volatile bool Enabled = File.Exists(Flag);
@@ -27,14 +27,15 @@ sealed class Media : IDisposable
     string title="",artist="",album="";
     IRandomAccessStreamReference? thumbnail;
     string? artwork;
-    void Changed(Session sender, MediaPropertiesChangedEventArgs args) => Interlocked.Exchange(ref dirty,1);
+    void Changed(Session sender, MediaPropertiesChangedEventArgs args) { Interlocked.Exchange(ref dirty,1); Signal(); }
 
     // Resolve the default output on each operation to follow headphone and speaker changes.
-    static (float level,bool muted) Audio(string action="read",JsonElement value=default)
+    (float level,bool muted) Audio(string action="read",JsonElement value=default)
     {
         using var devices=new MMDeviceEnumerator();
         using var device=devices.GetDefaultAudioEndpoint(DataFlow.Render,Role.Multimedia);
         var output=device.AudioEndpointVolume;
+        if(action=="read") try {MonitorVolume(device);} catch {Unwatch();}
         switch(action)
         {
             case "volume":
@@ -67,6 +68,9 @@ sealed class Media : IDisposable
 
     public async Task<string> Read()
     {
+        Cleanup();
+        var sessions=new List<string>{Auto};
+        if(track!=null) sessions.Add(Local);
         string[] sources=[];
         string? source=null;
         try { (sources,source)=Outputs.Read(); } catch { /* Audio service unavailable. */ }
@@ -75,14 +79,26 @@ sealed class Media : IDisposable
         try { (volume,muted)=Audio(); } catch { /* No active render endpoint. */ }
         try
         {
-            manager ??= await Manager.RequestAsync();
-            var session=manager.GetCurrentSession();
+            await SessionsReady();
+            var choices=Sessions();
+            sessions.AddRange(choices.Keys);
+            if(pinned!=null)
+            {
+                selection=choices.FirstOrDefault(p=>p.Value==pinned).Key??Auto;
+                if(selection==Auto) pinned=null;
+            }
+            var session=pinned??manager?.GetCurrentSession();
             if (session!=current)
             {
-                Dispose();
+                Detach();
                 current=session;
-                if (session!=null) session.MediaPropertiesChanged+=Changed;
+                if (session!=null)
+                {
+                    session.MediaPropertiesChanged+=Changed;
+                    session.PlaybackInfoChanged+=OnPlayback;
+                }
             }
+            if(SelectedTrack() is string local) return local;
             if (session!=null)
             {
                 if (Interlocked.Exchange(ref dirty,0)!=0)
@@ -121,7 +137,7 @@ sealed class Media : IDisposable
                     MediaPlaybackAutoRepeatMode.Track=>"one", MediaPlaybackAutoRepeatMode.List=>"all",
                     MediaPlaybackAutoRepeatMode.None=>"off", _=>null
                 };
-                return JsonSerializer.Serialize(new {state,title,artist,album,volume,muted,sources,source,artwork,
+                return JsonSerializer.Serialize(new {state,title,artist,album,sessions,selection,volume,muted,sources,source,artwork,
                     duration,position,updated=DateTimeOffset.UtcNow,repeat,shuffle=playback.IsShuffleActive,
                     canShuffle=controls.IsShuffleEnabled,canRepeat=controls.IsRepeatEnabled,
                     seek=controls.IsPlaybackPositionEnabled && duration.HasValue,
@@ -129,8 +145,17 @@ sealed class Media : IDisposable
                     next=controls.IsNextEnabled,previous=controls.IsPreviousEnabled});
             }
         }
-        catch {Dispose();}
-        return JsonSerializer.Serialize(new {state="idle",volume,muted,sources,source});
+        catch {Detach();}
+        if(SelectedTrack() is string fallback) return fallback;
+        string? SelectedTrack()
+        {
+            if(selection!=Local || track==null) return null;
+            var status=track.Status();
+            return JsonSerializer.Serialize(new {state=status.playing?"playing":"paused",title="Home Assistant audio",
+                sessions,selection,sources,source,volume,muted,status.position,status.duration,updated=DateTimeOffset.UtcNow,
+                play=true,pause=true,stop=true,seek=status.duration>0});
+        }
+        return JsonSerializer.Serialize(new {state="idle",sessions,selection,volume,muted,sources,source});
     }
 
     public async Task<bool> Command(string command,JsonElement value)
@@ -142,7 +167,10 @@ sealed class Media : IDisposable
             Audio(command,value);
             return true;
         }
-        if(manager?.GetCurrentSession() is not Session session) return false;
+        Cleanup();
+        if(command=="session") return Pick(value.GetString());
+        if(selection==Local && track!=null) return track.Control(command,value);
+        if((pinned??manager?.GetCurrentSession()) is not Session session) return false;
         if(command=="seek")
         {
             var line=session.GetTimelineProperties();
@@ -165,9 +193,13 @@ sealed class Media : IDisposable
         };
     }
 
-    public void Dispose()
+    void Detach()
     {
-        if(current!=null) current.MediaPropertiesChanged-=Changed;
+        if(current!=null)
+        {
+            current.MediaPropertiesChanged-=Changed;
+            current.PlaybackInfoChanged-=OnPlayback;
+        }
         current=null;
         title=artist=album="";
         thumbnail=null;

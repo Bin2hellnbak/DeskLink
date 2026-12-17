@@ -1,4 +1,5 @@
 """DeskLink local HTTPS client and shared state."""
+import asyncio
 from datetime import timedelta
 import logging
 
@@ -10,7 +11,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 TURN_ON_EVENT = "desklink_turn_on_requested"
-PLATFORMS = ["sensor", "light", "media_player"]
+PLATFORMS = ["sensor", "light", "media_player", "select"]
 
 
 class Offline(HomeAssistantError):
@@ -34,11 +35,14 @@ class Api:
 
     async def request(self, path, body=None):
         try:
+            binary = isinstance(body, bytes)
+            timeout = 40 if binary else 20 if path.startswith("changes?") else 5
             async with self.session.request(
                 "GET" if body is None else "POST", self.url + path,
-                ssl=self.pin, allow_redirects=False, json=body,
+                ssl=self.pin, allow_redirects=False,
+                data=body if binary else None, json=None if binary else body,
                 headers={"Authorization": "Bearer " + self.token},
-                timeout=aiohttp.ClientTimeout(total=5),
+                timeout=aiohttp.ClientTimeout(total=timeout),
             ) as response:
                 if response.status == 401:
                     raise AccessDenied("Pair DeskLink again")
@@ -65,11 +69,26 @@ class Coordinator(DataUpdateCoordinator):
                          config_entry=entry, update_interval=timedelta(seconds=5),
                          always_update=False)
         self.api = Api(hass, entry.data)
+        self.audio_lock = asyncio.Lock()
         self.uid = entry.unique_id
         self.preference = Store(hass, 1, f"desklink.{entry.entry_id}")
         self.media_enabled = True
         self.device = DeviceInfo(identifiers={("desklink", self.uid)}, name=entry.title,
                                  manufacturer="DeskLink", model="Windows PC")
+
+    async def listen(self):
+        # The PC holds this request only until a change or a short heartbeat.
+        while True:
+            data = self.data or {}
+            if "revision" not in data or not self.last_update_success:
+                await asyncio.sleep(3)
+                continue
+            try:
+                await self.api.request(f"changes?since={data['revision']}")
+            except Offline:
+                await asyncio.sleep(1)
+            await asyncio.sleep(0.15)
+            await self.async_refresh()
 
     async def _async_setup(self):
         saved = await self.preference.async_load()
@@ -79,12 +98,14 @@ class Coordinator(DataUpdateCoordinator):
         try:
             state = await self.api.request("state")
         except Unreachable:
+            self.update_interval = timedelta(seconds=5)
             # A successful offline snapshot keeps the player and its device trigger
             # registered even if HA starts before Windows. Other entities lack data.
             return {"media": {"state": "off"} if self.media_enabled else None}
         except Offline as exc:
             raise UpdateFailed(str(exc)) from exc
 
+        self.update_interval = timedelta(seconds=25 if "revision" in state else 5)
         enabled = state.get("shutdown", state.get("media") is not None)
         if enabled != self.media_enabled:
             self.media_enabled = enabled
@@ -118,6 +139,8 @@ async def async_setup_entry(hass, entry):
     coordinator = Coordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    listener = entry.async_create_background_task(hass, coordinator.listen(), "DeskLink media updates")
+    entry.async_on_unload(listener.cancel)
     entry.async_on_unload(entry.add_update_listener(_reload))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
