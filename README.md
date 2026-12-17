@@ -69,6 +69,9 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 ## Entities
 
 - CPU usage between samples, physical memory usage and uptime since boot. Readings share a single state request.
+- **Corsair iCUE** and **Razer Chroma** are separate optional RGB lights. Open DeskLink from the tray and enable the brands you want. Home Assistant adds one light per enabled brand. The first colour command starts an SDK session. Lights report the last DeskLink command. An animated profile can have many different colours. Off sets the LEDs to black. Choose **Vendor profile** in Effects to release control, or switch the brand off in DeskLink. Restarting DeskLink also releases any colour override. Other lighting apps such as Wallpaper Engine may have priority.
+  - Leave iCUE running, turn Device Memory Mode off for each device, enable the software SDK and approve DeskLink when prompted. Retry the command after approval. The installer includes the x64 redistributable from [Corsair iCUE SDK 4.0.84](https://github.com/CorsairOfficial/cue-sdk/releases/tag/v4.0.84).
+  - Enable Chroma Apps and allow DeskLink in Razer software. DeskLink uses the [Razer Chroma REST SDK](https://assets.razerzone.com/dev_portal/REST/html/index.html) on localhost only. Its heartbeat runs while DeskLink controls Chroma. No pairing key or PC metadata is sent to Chroma.
 - Dynamic Lighting toggles the Windows feature. Off may return LEDs to firmware control. Brightness maps to 0–100. RGB selects solid colour and disables accent sync. Commands update corresponding settings across saved device profiles. The adapter uses undocumented HKCU Software/Microsoft/Lighting values and broadcasts WM_SETTINGCHANGE. Reported values describe Windows settings. Physical output depends on drivers and app overrides. Restore accent sync or effects in Windows Settings.
 - Media player follows the active Windows system media session. Use **Source** on the media player to select an active Windows playback device, even while idle. The device list and current selection update on the next poll. This changes the console and multimedia defaults, leaving the separate communications role alone. Apps pinned to a specific device may keep using it. Windows switching uses the undocumented IPolicyConfig interface. The volume slider, 5% steps and mute affect the default Windows multimedia output, including other apps, even when idle. Play, pause, stop, previous, next, seek, shuffle and repeat depend on the application. Track artwork is fetched on demand over authenticated HTTPS (JPEG or PNG up to 2 MiB). There is no streaming or application launching.
 
@@ -76,11 +79,12 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/light, /v1/icue, /v1/chroma or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1
     # For a portable build with the Windows App Runtime 2 installed
+    .\installer\icue.ps1
     dotnet publish -c Release -r win-x64 --self-contained true -o bin/Desktop
     dotnet run --project tests
     python tests/check_player.py

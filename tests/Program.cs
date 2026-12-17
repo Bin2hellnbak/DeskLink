@@ -211,6 +211,24 @@ try {
     Check(await AudioRequest("audio",wave.ToArray())==404);
     Check(await AudioRequest("announce",wave.ToArray())==404);
     Console.WriteLine("Silent WAV, transport, announcement and sharing toggle passed");
+    async Task<int> InvalidRgb(string path) {
+        using var body=new StringContent("""{"brightness":101}""",System.Text.Encoding.UTF8,"application/json");
+        using var response=await client.PostAsync(path,body);
+        return (int)response.StatusCode;
+    }
+    foreach(string name in new[]{"icue","chroma"})
+    {
+        Check(await InvalidRgb(name)==404);
+        var vendor=name=="icue"?api.Corsair:api.Razer;
+        await vendor.Enable(true);
+        using var info=JsonDocument.Parse(await client.GetStringAsync("state"));
+        Check(!info.RootElement.GetProperty(name).GetProperty("controlled").GetBoolean());
+        Check(await InvalidRgb(name)==400);
+        using var release=new StringContent("{\"release\":true}",System.Text.Encoding.UTF8,"application/json");
+        Check((int)(await client.PostAsync(name,release)).StatusCode==204);
+        await vendor.Enable(false);
+        Check(await InvalidRgb(name)==404);
+    }
     api.Revoke();
     Check((int)(await client.GetAsync("state")).StatusCode==401);
     Console.WriteLine("HTTPS, pin, auth, control, metrics and revocation passed");
@@ -226,3 +244,32 @@ Check(Field("LogonTrigger")!=null && Field("Delay")==null);
 Check(Field("RunLevel")!="HighestAvailable" && Field("Priority")=="5");
 Check(Field("ExecutionTimeLimit")=="PT0S");
 Console.WriteLine("Silent logon task XML and least privilege checks passed");
+
+var mock=new FakeRgb();
+var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{});
+try {
+    await rgb.Enable(true);
+    const string solid="""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""";
+    Check(await rgb.Command(solid,()=>false)==403 && mock.Last==null);
+    Check(await rgb.Command(solid,()=>true)==204 && mock.Last==0x320080);
+    Check(await rgb.Command("""{"state":"OFF"}""",()=>true)==204 && mock.Last==0);
+    Check(await rgb.Command("""{"state":"ON"}""",()=>true)==204 && mock.Last==0x320080);
+    Check(await rgb.Command("""{"release":true}""",()=>true)==204 && mock.Last==null);
+    mock.Fail=true;
+    Check(await rgb.Command(solid,()=>true)==409 && !rgb.State!.Controlled);
+} finally {await rgb.Enable(false);}
+Check(Chroma.Validate("http://localhost:60655/chromasdk").Length>0);
+foreach(var url in new[]{"http://localhost:1234/other","http://localhost:80/chromasdk","http://example.org:6555/chromasdk","http://localhost:1234/chromasdk?x"})
+{
+    try {Chroma.Validate(url);throw new Exception("Unexpected Chroma address accepted");}
+    catch(IOException){}
+}
+Console.WriteLine("RGB opt-in, brightness, off, release, validation and failure checks passed");
+
+sealed class FakeRgb : IRgbDriver
+{
+    public int? Last;
+    public bool Fail;
+    public Task Set(int color){if(Fail) throw new IOException(); Last=color;return Task.CompletedTask;}
+    public Task Release(){Last=null;return Task.CompletedTask;}
+}

@@ -2,6 +2,7 @@ param([string]$Compiler = 'ISCC.exe', [string]$Output = 'bin\Setup')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
+    & (Join-Path $PSScriptRoot 'icue.ps1')
     $version = ([xml](Get-Content DeskLink.csproj -Raw)).Project.PropertyGroup.Version
     $payload = Join-Path $PWD ("bin\publish-" + [guid]::NewGuid().ToString('N'))
     $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)

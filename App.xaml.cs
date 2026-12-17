@@ -56,7 +56,7 @@ public partial class App : Application
         {
             window.Content=Panel();
             double scale=Tray.GetDpiForWindow(WindowNative.GetWindowHandle(window))/96.0;
-            window.AppWindow.Resize(new SizeInt32((int)(516*scale),(int)(655*scale)));
+            window.AppWindow.Resize(new SizeInt32((int)(516*scale),(int)(760*scale)));
         }
         Refresh();
         timer.Start();
@@ -66,8 +66,10 @@ public partial class App : Application
 
     void Hide() { timer.Stop(); window.AppWindow.Hide(); }
 
+    readonly List<(VendorLight light,TextBlock label)> rgbRows=new();
     void Refresh()
     {
+        foreach(var row in rgbRows) row.label.Text=row.light.Status;
         try
         {
             var s=Lighting.Read();
@@ -92,6 +94,36 @@ public partial class App : Application
         card.ColumnDefinitions.Add(new()); card.ColumnDefinitions.Add(new(){Width=GridLength.Auto}); Grid.SetColumn(settings,1); card.Children.Add(row);
         card.Children.Add(settings);
         stack.Children.Add(card);
+        void AddLighting(string name,VendorLight light)
+        {
+            var control=new ToggleSwitch {IsOn=light.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control,name);
+            var item=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
+            item.ColumnDefinitions.Add(new());
+            item.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+            var labels=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
+            labels.Children.Add(new TextBlock {Text=name,FontSize=16});
+            var hint=new TextBlock {Text=light.Status,FontSize=12,Opacity=.75,TextWrapping=TextWrapping.Wrap};
+            rgbRows.Add((light,hint));
+            labels.Children.Add(hint);
+            item.Children.Add(labels);
+            Grid.SetColumn(control,1);
+            item.Children.Add(control);
+            control.Toggled+=async (_,_)=>{
+                if(control.IsOn==light.Enabled) return;
+                control.IsEnabled=false;
+                try {
+                    bool value=control.IsOn;
+                    await Task.Run(()=>light.Enable(value));
+                    hint.Text=light.Status;
+                }
+                catch {control.IsOn=light.Enabled;status.Text="Could not save lighting settings.";}
+                finally {control.IsEnabled=true;}
+            };
+            stack.Children.Add(item);
+        }
+        AddLighting("Corsair iCUE",bridge.Corsair);
+        AddLighting("Razer Chroma",bridge.Razer);
         var toggle=new ToggleSwitch {IsOn=Media.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
         var player=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
         var label=new StackPanel {VerticalAlignment=VerticalAlignment.Center};

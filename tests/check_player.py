@@ -34,9 +34,9 @@ class ColorMode:
 
 def entity(file, name):
     source = (folder / file).read_text(encoding="utf-8-sig")
-    env = dict(callback=lambda f:f, media_source=SimpleNamespace(), DeskEntity=DeskEntity, SelectEntity=object, MediaPlayerEntity=object, LightEntity=object,
+    env = dict(LightEntityFeature=SimpleNamespace(EFFECT=4), callback=lambda f:f, media_source=SimpleNamespace(), DeskEntity=DeskEntity, SelectEntity=object, MediaPlayerEntity=object, LightEntity=object,
                State=State, Feature=Feature, TURN_ON_EVENT="desklink_turn_on_requested", ColorMode=ColorMode)
-    exec(source[source.index("class " + name):], env)
+    exec(source[source.index("class Lighting" if name == "VendorLighting" else "class " + name):], env)
     return env[name]()
 
 player = entity("media_player.py", "Player")
@@ -84,6 +84,20 @@ player.value = None
 assert not player.source_list and not player.supported_features
 assert player.state is None and player.media_title is None
 light = entity("light.py", "Lighting")
+light.key = "light"
+vendor = entity("light.py", "VendorLighting")
+for key in ("icue", "chroma"):
+    vendor.key = key
+    vendor.value = {"controlled": False}
+    assert vendor.effect == "Vendor profile"
+    asyncio.run(vendor.async_turn_on(rgb_color=(34,136,255)))
+    assert vendor.sent == (key, {"state":"ON","color":{"r":34,"g":136,"b":255}})
+    vendor.value = {"controlled": True}
+    assert vendor.effect == "Solid"
+    asyncio.run(vendor.async_turn_off())
+    assert vendor.sent == (key, {"state":"OFF"})
+    asyncio.run(vendor.async_turn_on(effect="Vendor profile"))
+    assert vendor.sent == (key, {"release":True})
 light.value = {"enabled":True, "level":100, "r":10, "g":20, "b":30}
 assert light.brightness == 255 and light.rgb_color == (10,20,30)
 asyncio.run(light.async_turn_on(brightness=128, rgb_color=(1,2,3)))

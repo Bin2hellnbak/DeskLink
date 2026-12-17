@@ -52,6 +52,13 @@ sealed class Bridge
     public void Revoke()=>token=Token(true);
     readonly SemaphoreSlim gate=new(1);
     readonly Media media=new();
+    public VendorLight Corsair {get;}
+    public VendorLight Razer {get;}
+    public Bridge()
+    {
+        Corsair=new(Path.Combine(Folder,"icue.enabled"),new Icue(),media.Signal);
+        Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal);
+    }
     volatile UnicastIPAddressInformation[] addresses=[];
     void RefreshAddresses()=>addresses=NetworkInterface.GetAllNetworkInterfaces()
         .Where(n=>n.OperationalStatus==OperationalStatus.Up && n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
@@ -79,7 +86,7 @@ sealed class Bridge
             catch { }
         }
         else media.Dispose();
-        return Results.Json(new {revision,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
+        return Results.Json(new {revision,icue=Corsair.State,chroma=Razer.State,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
             cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
     }
 
@@ -178,6 +185,20 @@ sealed class Bridge
             if(limit!=null) limit.MaxRequestBodySize=Clip.Limit;
             if(!Media.Enabled) {ctx.Response.StatusCode=404;return;}
             await Upload(ctx,credential);
+            return;
+        }
+        if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
+           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma"))
+        {
+            var light=ctx.Request.Path=="/v1/icue" ? Corsair : Razer;
+            try {
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                deadline.CancelAfter(3000);
+                using var reader=new StreamReader(ctx.Request.Body);
+                var body=await reader.ReadToEndAsync(deadline.Token);
+                ctx.Response.StatusCode=await light.Command(body,()=>credential==token && !ctx.RequestAborted.IsCancellationRequested);
+            }
+            catch {ctx.Response.StatusCode=400;}
             return;
         }
         if (!await gate.WaitAsync(1000,ctx.RequestAborted)) {ctx.Response.StatusCode=503;return;}
@@ -281,7 +302,7 @@ sealed class Bridge
                     } finally {dns.Unadvertise(profile);}
                 }
             }
-            finally {await app.StopAsync();media.Dispose();}
+            finally {await app.StopAsync();await Task.WhenAll(Corsair.Close(),Razer.Close());media.Dispose();}
         }
         catch when(stop.IsCancellationRequested) {return;}
         catch(Exception ex)

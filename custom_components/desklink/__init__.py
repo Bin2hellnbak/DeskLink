@@ -46,6 +46,10 @@ class Api:
             ) as response:
                 if response.status == 401:
                     raise AccessDenied("Pair DeskLink again")
+                if response.status == 409 and path == "icue":
+                    raise HomeAssistantError("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
+                if response.status == 409 and path == "chroma":
+                    raise HomeAssistantError("Check that Razer Chroma Apps is running and DeskLink is allowed, then retry")
                 if response.status == 204:
                     return None
                 if response.status != 200:

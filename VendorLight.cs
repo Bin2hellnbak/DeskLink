@@ -1,0 +1,121 @@
+using System.Text.Json;
+
+namespace DeskLink;
+
+sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int B=255,bool Controlled=false)
+{
+    public int Color {
+        get {
+            int Scale(int channel)=>Enabled ? (channel*Level+50)/100 : 0;
+            return Scale(R) | Scale(G)<<8 | Scale(B)<<16;
+        }
+    }
+
+    public RgbState Apply(string payload)
+    {
+        var values=Lighting.Parse(payload);
+        var color=values.GetValueOrDefault("Color",R | G<<8 | B<<16);
+        return new(values.GetValueOrDefault("AmbientLightingEnabled",Enabled?1:0)!=0,
+            values.GetValueOrDefault("Brightness",Level),color&255,color>>8&255,color>>16&255,true);
+    }
+}
+
+sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
+{
+    readonly SemaphoreSlim gate=new(1);
+    volatile bool enabled=File.Exists(flag);
+    volatile RgbState state=new();
+    volatile string? error;
+    CancellationTokenSource? monitor;
+    public bool Enabled=>enabled;
+    public RgbState? State=>enabled ? state : null;
+    public string Status=>!enabled ? "Off · Leave lighting to other apps" :
+        error ?? (!state.Controlled ? "Ready · Waiting for Home Assistant" :
+        state.Enabled ? $"Solid · #{state.R:X2}{state.G:X2}{state.B:X2} · {state.Level}%" : "LEDs off · Controlled by DeskLink");
+
+    public async Task Enable(bool value)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if(value) {
+                Directory.CreateDirectory(Path.GetDirectoryName(flag)!);
+                File.WriteAllText(flag,"1");
+            } else File.Delete(flag);
+            enabled=value;
+            if(!value) await Release();
+            signal();
+        }
+        finally {gate.Release();}
+    }
+
+    async Task Release()
+    {
+        monitor?.Cancel();
+        monitor?.Dispose();
+        monitor=null;
+        try {await driver.Release();} catch { }
+        state=state with {Enabled=false,Controlled=false};
+        error=null;
+    }
+
+    async Task Failed()
+    {
+        await Release();
+        error=driver is Icue ? "Check iCUE SDK and Device Memory Mode" : "Check Razer Chroma Apps and try again";
+        signal();
+    }
+
+    async Task MonitorSession(CancellationToken stop)
+    {
+        try {
+            using var timer=new PeriodicTimer(TimeSpan.FromSeconds(5));
+            while(await timer.WaitForNextTickAsync(stop))
+            {
+                await gate.WaitAsync(stop);
+                try {
+                    if(stop.IsCancellationRequested) return;
+                    await driver.Check();
+                }
+                catch {await Failed();return;}
+                finally {gate.Release();}
+            }
+        }
+        catch(OperationCanceledException) {}
+    }
+
+    public async Task<int> Command(string payload,Func<bool> authorized)
+    {
+        if(!await gate.WaitAsync(1000)) return 503;
+        try
+        {
+            if(!authorized()) return 403;
+            if(!enabled) return 404;
+            using var doc=JsonDocument.Parse(payload,new(){MaxDepth=4});
+            if(doc.RootElement.TryGetProperty("release",out var release) && release.GetBoolean()) await Release();
+            else
+            {
+                var target=state.Apply(payload);
+                try {await driver.Set(target.Color);}
+                catch {await Failed();return 409;}
+                state=target;
+                error=null;
+                if(monitor==null) {
+                    monitor=new();
+                    _=MonitorSession(monitor.Token);
+                }
+            }
+            signal();
+            return 204;
+        }
+        finally {gate.Release();}
+    }
+
+    public async Task Close()
+    {
+        await gate.WaitAsync();
+        try {await Release();}
+        finally {gate.Release();}
+    }
+}
+
