@@ -2,10 +2,16 @@
 
 A WinUI 3 tray app and one local Home Assistant integration. No broker, cloud account or manual IP entry.
 
+## Install with HACS
+
+With [HACS](https://www.hacs.xyz/docs/use/) installed, [open DeskLink in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=Bin2hellnbak&repository=DeskLink&category=integration). Confirm the custom repository, select **Download** and restart Home Assistant. This installs the Home Assistant integration only. Keep the Windows app running.
+
+If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add https://github.com/Bin2hellnbak/DeskLink as **Integration**, then search HACS for DeskLink and download it.
+
 ## Connect
 
 1. On Windows 11 x64, build from source using the command below and launch bin/Desktop/DeskLink.exe. If using a prebuilt archive, extract it and keep its contents together. Windows App Runtime 2 is required. The .NET runtime is included. The tray icon opens the window. Closing hides it. Select **Start silently at sign-in** to enable per-user startup.
-2. In Home Assistant, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
+2. If you installed with HACS, skip to step 3. For manual installation, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
 3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
 4. Switch **Media player** on to share playback state, title, artist and album and allow supported transport commands. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
 
