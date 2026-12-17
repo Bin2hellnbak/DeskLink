@@ -2,6 +2,14 @@
 
 A WinUI 3 tray app and one local Home Assistant integration. No broker, cloud account or manual IP entry.
 
+## Install on Windows
+
+Download **DeskLink-Setup-x64.exe** from [GitHub Releases](https://github.com/Bin2hellnbak/DeskLink/releases/latest). Run it on Windows 11 x64, then open **DeskLink** from Start. The installer is unsigned. Compare its SHA-256 with the release checksum before running it.
+
+The installer includes .NET and the Windows App SDK. It installs for your Windows account in `%LOCALAPPDATA%\Programs\DeskLink`, adds a Start menu shortcut and offers an optional desktop shortcut. Fresh installations start silently at sign-in. Existing pairing and startup preferences are preserved. Exit any older portable copy before installing.
+
+For updates, run the next installer. To uninstall, go to **Settings → Apps → Installed apps → DeskLink → Uninstall**. This removes the installed app, shortcuts and its startup entry. Pairing and preferences remain under `%LOCALAPPDATA%\DeskLink` for reinstall. For complete removal, revoke access in DeskLink first, remove the Home Assistant entry, uninstall the app and delete that settings folder.
+
 ## Install with HACS
 
 With [HACS](https://www.hacs.xyz/docs/use/) installed, [open DeskLink in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=Bin2hellnbak&repository=DeskLink&category=integration). Confirm the custom repository, select **Download** and restart Home Assistant. This installs the Home Assistant integration only. Keep the Windows app running.
@@ -10,7 +18,7 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 
 ## Connect
 
-1. On Windows 11 x64, build from source using the command below and launch bin/Desktop/DeskLink.exe. If using a prebuilt archive, extract it and keep its contents together. Windows App Runtime 2 is required. The .NET runtime is included. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app** or **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Use **Start at sign-in** to choose Off, Standard or High priority.
+1. Launch DeskLink on Windows. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app** or **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Use **Start at sign-in** to choose Off, Standard or High priority.
 2. If you installed with HACS, skip to step 3. For manual installation, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
 3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
 4. Switch **Media player** on to share playback state, title, artist, album, artwork, position, duration, shuffle and repeat status and share active audio output names and control the default output, volume, playback and PC shutdown. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
@@ -47,8 +55,11 @@ Discovery advertises a certificate-derived identifier, protocol version and netw
 
 Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/media/artwork?id=… and POST to /v1/light or /v1/media/{play,pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
+    # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
+    .\installer\build.ps1
+    # For a portable build with the Windows App Runtime 2 installed
     dotnet publish -c Release -r win-x64 --self-contained true -o bin/Desktop
     dotnet run --project tests
     python tests/check_player.py
 
-Tests use port 48527. They use temporary credentials and isolated lighting settings. The Python checks use stand-ins for Home Assistant. To remove DeskLink, disable startup, revoke access, quit the app, remove its Home Assistant entry and delete the installation and local data folders.
+Tests use port 48527. They use temporary credentials and isolated lighting settings. The Python checks use stand-ins for Home Assistant.

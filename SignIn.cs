@@ -88,10 +88,47 @@ static class SignIn
         else if(task is not null) folder.DeleteTask(Name,0);
     }
 
+    // Only maintain a task owned by DeskLink. Keep opt-outs and existing pairing data.
+    internal static void MaintainInstallation(bool uninstall)
+    {
+        using var run=Registry.CurrentUser.CreateSubKey(RunKey);
+        string? standard=run.GetValue("DeskLink") as string;
+        dynamic? task=Find(Service().GetFolder(@"\"));
+        if(task is not null && (string)task.Definition.RegistrationInfo.Description==Marker)
+        {
+            string path=task.Definition.Actions.Item(1).Path;
+            bool installed=string.Equals(path,Exe,StringComparison.OrdinalIgnoreCase);
+            if(uninstall && installed)
+                Apply(StartMode.Off,StartMode.Early).GetAwaiter().GetResult();
+            else if(!uninstall && !installed && (bool)task.Enabled)
+                Apply(StartMode.Early,StartMode.Early).GetAwaiter().GetResult();
+            return;
+        }
+        if(uninstall)
+        {
+            if(string.Equals(standard,Command,StringComparison.OrdinalIgnoreCase))
+                run.DeleteValue("DeskLink",false);
+            return;
+        }
+        var settings=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskLink");
+        if(standard!=null || !File.Exists(Path.Combine(settings,"identity.bin")))
+            run.SetValue("DeskLink",Command);
+    }
+
     // Run before opening the tray or HTTPS server. The helper accepts no executable,
     // account, arguments or task definition from the caller.
     public static bool HandleHelper(string[] args)
     {
+        if(args.Length==2 && args[1] is "--setup-startup" or "--cleanup-startup")
+        {
+            try
+            {
+                MaintainInstallation(args[1]=="--cleanup-startup");
+                Environment.ExitCode=0;
+            }
+            catch {Environment.ExitCode=1;}
+            return true;
+        }
         if(args.Length!=3 || args[1] is not ("--enable-signin-task" or "--remove-signin-task")) return false;
         Environment.ExitCode=1;
         try

@@ -53,6 +53,7 @@ sealed class Tray : IDisposable
     }
 
     static readonly uint restore=RegisterWindowMessage("DeskLink.Show.369114");
+    static readonly uint stop=RegisterWindowMessage("DeskLink.Quit.5DBD4299");
     static readonly uint restart=RegisterWindowMessage("TaskbarCreated");
     public static void Wake()=>PostMessage(0xffff,restore,0,0);
     readonly Proc proc;
@@ -63,6 +64,7 @@ sealed class Tray : IDisposable
         info=new(){size=Marshal.SizeOf<IconData>(),handle=hwnd,id=1,flags=7,callback=0x8051,
             icon=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"),1,size,size,0x10),tip="DeskLink"};
         proc=(h,m,w,l,id,data)=>{
+            if (m==stop && stop!=0) {quit();return 0;}
             if (m==restart) Shell_NotifyIcon(0,ref info);
             if (m==restore || (m==info.callback && (l==0x202 || l==0x400))) show();
             if (m==info.callback && l==0x205)
