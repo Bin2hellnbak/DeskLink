@@ -27,6 +27,59 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     volatile RgbState state=new();
     volatile string? error;
     CancellationTokenSource? monitor;
+    int? appliedRevision;
+    long retryAt;
+
+    void Track(RgbState target,int? revision)
+    {
+        state=target;
+        appliedRevision=revision;
+        retryAt=0;
+        error=null;
+        if(monitor==null) {
+            monitor=new();
+            _=MonitorSession(monitor.Token);
+        }
+    }
+
+    void Waiting()
+    {
+        const string message="Waiting for iCUE · Check SDK access and Memory Mode";
+        appliedRevision=null;
+        if(error==message) return;
+        error=message;
+        signal();
+    }
+
+    async Task RefreshDriver()
+    {
+        if(driver is not IReconnectableRgb sdk) {
+            await driver.Check();
+            return;
+        }
+        // The iCUE SDK reconnects itself. A new session can be fully online
+        // between two ticks, and its device list can still be populating.
+        if(!sdk.Online) {Waiting();retryAt=0;return;}
+        int revision=sdk.Revision;
+        if(appliedRevision==revision || Environment.TickCount64<retryAt) return;
+        try {await sdk.Set(state.Color);}
+        catch {
+            Waiting();
+            retryAt=Environment.TickCount64+4000;
+            return;
+        }
+        appliedRevision=revision;
+        error=null;
+        signal();
+    }
+#if TESTING
+    internal async Task Tick()
+    {
+        await gate.WaitAsync();
+        try {if(monitor!=null) await RefreshDriver();}
+        finally {gate.Release();}
+    }
+#endif
     public bool Enabled=>enabled;
     public RgbState? State=>enabled ? state : null;
     public string Status=>!enabled ? "Off · Leave lighting to other apps" :
@@ -69,13 +122,13 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     async Task MonitorSession(CancellationToken stop)
     {
         try {
-            using var timer=new PeriodicTimer(TimeSpan.FromSeconds(5));
+            using var timer=new PeriodicTimer(TimeSpan.FromSeconds(driver is IReconnectableRgb ? 1 : 5));
             while(await timer.WaitForNextTickAsync(stop))
             {
                 await gate.WaitAsync(stop);
                 try {
                     if(stop.IsCancellationRequested) return;
-                    await driver.Check();
+                    await RefreshDriver();
                 }
                 catch {await Failed();return;}
                 finally {gate.Release();}
@@ -96,13 +149,18 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
             else
             {
                 var target=state.Apply(payload);
-                try {await driver.Set(target.Color);}
-                catch {await Failed();return 409;}
-                state=target;
-                error=null;
-                if(monitor==null) {
-                    monitor=new();
-                    _=MonitorSession(monitor.Token);
+                var sdk=driver as IReconnectableRgb;
+                int? revision=sdk?.Revision;
+                try {
+                    await driver.Set(target.Color);
+                    Track(target,revision);
+                }
+                catch {
+                    if(sdk?.Listening!=true) {await Failed();return 409;}
+                    // Keep the newest command, including OFF, through an outage.
+                    Track(target,null);
+                    Waiting();
+                    return 409;
                 }
             }
             signal();

@@ -67,7 +67,14 @@ sealed class Chroma : IRgbDriver
 }
 
 // Corsair iCUE SDK 4.0.84 x64. A single SDK connection owns a shared layer.
-sealed class Icue : IRgbDriver
+interface IReconnectableRgb : IRgbDriver
+{
+    bool Listening {get;}
+    bool Online {get;}
+    int Revision {get;}
+}
+
+sealed class Icue : IReconnectableRgb
 {
     const string Dll="iCUESDK.x64_2019.dll";
     const string Digest="D72FD819B91FD1D3B0C3DB2EA17A47DCFE3B38E26269AA967ECFEE10D2E93884";
@@ -80,15 +87,27 @@ sealed class Icue : IRgbDriver
     delegate void Changed(nint context,nint data);
     static TaskCompletionSource? ready;
     static volatile int state;
+    static int revision,session;
+    int? subscribed;
+    public bool Listening=>connected;
+    public bool Online=>state==6;
+    public int Revision=>Volatile.Read(ref revision);
+    // Callbacks run on the SDK thread. Defer all writes to the serialized light monitor.
+    static readonly Changed DeviceChanged=(_,data)=>{
+        if(Marshal.ReadInt32(data)==1) Interlocked.Increment(ref revision);
+    };
     static readonly Changed Callback=(_,data)=>{
         state=Marshal.ReadInt32(data);
-        if(state==6) ready?.TrySetResult();
+        Interlocked.Increment(ref revision);
+        if(state==6) {Interlocked.Increment(ref session);ready?.TrySetResult();}
         if(state==4) ready?.TrySetException(new IOException());
     };
     bool connected;
     const DllImportSearchPath Safe=DllImportSearchPath.AssemblyDirectory|DllImportSearchPath.System32;
     [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairConnect(Changed callback,nint context);
     [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairDisconnect();
+    [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairSubscribeForEvents(Changed callback,nint context);
+    [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairUnsubscribeFromEvents();
     [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairGetDevices(ref int filter,int capacity,[Out] Device[] devices,out int count);
     [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairGetLedPositions(nint id,int capacity,[Out] Position[] positions,out int count);
     [DllImport(Dll),DefaultDllImportSearchPaths(Safe)] static extern int CorsairSetLedColors(nint id,int count,Led[] colors);
@@ -103,11 +122,13 @@ sealed class Icue : IRgbDriver
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
-    public Task Check()=>state==6 ? Task.CompletedTask : Task.FromException(new IOException());
-
     public async Task Set(int color)
     {
         if(!connected) await Connect();
+        if(!Online) throw new IOException();
+        int current=Volatile.Read(ref session);
+        if(subscribed!=current && CorsairSubscribeForEvents(DeviceChanged,0)==0)
+            subscribed=current;
         var devices=new Device[64];
         int filter=-1;
         if(CorsairGetDevices(ref filter,devices.Length,devices,out int count)!=0 || count is <1 or >64)
@@ -133,7 +154,12 @@ sealed class Icue : IRgbDriver
 
     public Task Release()
     {
-        if(connected) CorsairDisconnect();
+        if(connected)
+        {
+            if(subscribed.HasValue) CorsairUnsubscribeFromEvents();
+            subscribed=null;
+            CorsairDisconnect();
+        }
         connected=false;
         ready=null;
         state=0;

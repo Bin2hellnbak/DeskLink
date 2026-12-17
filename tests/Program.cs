@@ -266,6 +266,62 @@ foreach(var url in new[]{"http://localhost:1234/other","http://localhost:80/chro
 }
 Console.WriteLine("RGB opt-in, brightness, off, release, validation and failure checks passed");
 
+var sdk=new ReconnectingRgb();
+var lamp=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRecovery"+Guid.NewGuid().ToString("N")),sdk,()=>{});
+try {
+    await lamp.Enable(true);
+    Check(await lamp.Command("""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""",()=>true)==204);
+    sdk.Online=false;
+    sdk.Last=null;
+    await lamp.Tick();
+    Check(lamp.State!.Enabled && lamp.State.Controlled && sdk.Listening && sdk.Writes==1);
+    sdk.Online=true;
+    await lamp.Tick();
+    Check(sdk.Last==0x320080 && sdk.Writes==2);
+    await lamp.Tick();
+    Check(sdk.Writes==2);
+    sdk.Revision++; // A fast restart between ticks, or a later device arrival.
+    await lamp.Tick();
+    Check(sdk.Writes==3 && sdk.Last==0x320080);
+    sdk.Online=false;
+    Check(await lamp.Command("""{"state":"OFF"}""",()=>true)==409);
+    sdk.Online=true;
+    await lamp.Tick();
+    Check(sdk.Last==0 && !lamp.State.Enabled);
+    sdk.Online=false;
+    Check(await lamp.Command("""{"state":"ON","brightness":100}""",()=>true)==409);
+    sdk.Online=true;
+    await lamp.Tick();
+    Check(sdk.Last==0x6400FF);
+    Check(await lamp.Command("""{"release":true}""",()=>true)==204);
+    sdk.Revision++;
+    await lamp.Tick();
+    Check(sdk.Last==null && !sdk.Listening);
+    Check(await lamp.Command("""{"state":"ON"}""",()=>true)==204);
+    await lamp.Enable(false);
+    sdk.Revision++;
+    await lamp.Tick();
+    Check(sdk.Last==null && !sdk.Listening);
+} finally {await lamp.Enable(false);}
+Console.WriteLine("iCUE recovery, quick restart, device arrival, pending commands and release passed");
+
+sealed class ReconnectingRgb : IReconnectableRgb
+{
+    public bool Listening {get;private set;}
+    public bool Online {get;set;}=true;
+    public int Revision {get;set;}
+    public int Writes;
+    public int? Last;
+    public Task Set(int color){
+        Listening=true;
+        if(!Online) throw new IOException();
+        Last=color;
+        Writes++;
+        return Task.CompletedTask;
+    }
+    public Task Release(){Last=null;Listening=false;return Task.CompletedTask;}
+}
+
 sealed class FakeRgb : IRgbDriver
 {
     public int? Last;
