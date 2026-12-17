@@ -139,3 +139,10 @@ try {
     Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false);
     try {await server;} catch(OperationCanceledException){}
 }
+var taskXml=System.Xml.Linq.XDocument.Parse(SignIn.Preview());
+string? Field(string key)=>taskXml.Descendants().FirstOrDefault(x=>x.Name.LocalName==key)?.Value;
+Check(Field("Command")==Environment.ProcessPath && Field("Arguments")=="--startup");
+Check(Field("LogonTrigger")!=null && Field("Delay")==null);
+Check(Field("RunLevel")!="HighestAvailable" && Field("Priority")=="5");
+Check(Field("ExecutionTimeLimit")=="PT0S");
+Console.WriteLine("Silent logon task XML and least privilege checks passed");

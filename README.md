@@ -10,7 +10,7 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 
 ## Connect
 
-1. On Windows 11 x64, build from source using the command below and launch bin/Desktop/DeskLink.exe. If using a prebuilt archive, extract it and keep its contents together. Windows App Runtime 2 is required. The .NET runtime is included. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app** or **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Select **Start silently at sign-in** to enable per-user startup.
+1. On Windows 11 x64, build from source using the command below and launch bin/Desktop/DeskLink.exe. If using a prebuilt archive, extract it and keep its contents together. Windows App Runtime 2 is required. The .NET runtime is included. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app** or **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Use **Start at sign-in** to choose Off, Standard or High priority.
 2. If you installed with HACS, skip to step 3. For manual installation, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
 3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
 4. Switch **Media player** on to share playback state, title, artist, album, artwork, position, duration, shuffle and repeat status and share active audio output names and control the default output, volume, playback and PC shutdown. Switch it off to disable the entity and commands. Home Assistant history can retain past data.
@@ -27,7 +27,11 @@ Alternatively, use an event trigger with event type `desklink_turn_on_requested`
 
 When the paired PC stops responding, the player shows **Off** and still accepts a turn-on request, even after Home Assistant restarts. It returns to idle or playback when DeskLink responds again. Sleep, signing out, closing DeskLink or a network outage can also look like Off. DeskLink runs at Windows sign-in, so the PC may be awake before the player comes back online. Authentication and certificate failures are treated as errors. Turning off the Windows Media player sharing toggle disables the entity and power controls.
 
-## Updating to 2.3.1
+## Optional high priority startup
+
+Standard uses the Windows startup list. High priority uses a task at your own interactive logon with no added delay. Both launch silently. Windows may request administrator approval to create or remove the task. The tray app runs with normal privileges and CPU priority. No password is stored. Startup timing depends on Windows and the PC. This does not start the app before sign-in. Choose Standard or Off to remove the task before moving the executable.
+
+## Updating the app and integration.1
 
 Update both the Windows app and the Home Assistant integration. Download the latest DeskLink version in HACS (or redownload main), then restart Home Assistant. Existing pairings are preserved.
 

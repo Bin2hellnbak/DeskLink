@@ -1,7 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.Win32;
+
 using Windows.Graphics;
 using Windows.UI;
 using WinRT.Interop;
@@ -20,11 +20,12 @@ public partial class App : Application
     readonly TextBlock summary = new(){FontSize=16};
     readonly Border swatch = new(){Width=32,Height=32,CornerRadius=new(16)};
     readonly DispatcherTimer timer = new(){Interval=TimeSpan.FromSeconds(2)};
-    const string Startup = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
     public App() => InitializeComponent();
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (SignIn.HandleHelper(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (!instance.WaitOne(0)) { if (!Environment.GetCommandLineArgs().Contains("--startup")) Tray.Wake(); Exit(); return; }
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
@@ -55,7 +56,7 @@ public partial class App : Application
         {
             window.Content=Panel();
             double scale=Tray.GetDpiForWindow(WindowNative.GetWindowHandle(window))/96.0;
-            window.AppWindow.Resize(new SizeInt32((int)(516*scale),(int)(570*scale)));
+            window.AppWindow.Resize(new SizeInt32((int)(516*scale),(int)(655*scale)));
         }
         Refresh();
         timer.Start();
@@ -130,20 +131,45 @@ public partial class App : Application
         actions.Children.Add(copy);
         actions.Children.Add(reset);
         stack.Children.Add(actions);
-        var startup=new CheckBox {Content="Start silently at sign-in",IsChecked=Registry.CurrentUser.OpenSubKey(Startup)?.GetValue("DeskLink")!=null};
-        startup.Click+=(_,_)=>{
-            try {
-                using var key=Registry.CurrentUser.CreateSubKey(Startup);
-                if (startup.IsChecked==true) key.SetValue("DeskLink",$"\"{Environment.ProcessPath}\" --startup");
-                else key.DeleteValue("DeskLink",false);
-            } catch {startup.IsChecked=!startup.IsChecked;status.Text="Cannot change startup settings.";}
+        var startup=new ComboBox {Header="Start at sign-in",Width=240};
+        startup.Items.Add("Off");
+        startup.Items.Add("Standard");
+        startup.Items.Add("High priority");
+        var help=new TextBlock {Text="Both modes start silently. High priority uses Task Scheduler to start earlier at sign-in.",
+            TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.75};
+        StartMode active;
+        try {active=SignIn.Current();}
+        catch {active=StartMode.Off;help.Text="Windows startup status unavailable.";}
+        startup.SelectedIndex=(int)active;
+        startup.SelectionChanged+=async (_,_)=>{
+            var selected=(StartMode)startup.SelectedIndex;
+            if(selected==active || !startup.IsEnabled) return;
+            startup.IsEnabled=false;
+            try
+            {
+                await Task.Run(()=>SignIn.Apply(selected,active));
+                active=selected;
+                help.Text=active switch {
+                    StartMode.Early=>"High priority startup is enabled. DeskLink runs with normal permissions.",
+                    StartMode.Standard=>"Windows will start DeskLink silently at sign-in.",
+                    _=>"DeskLink will only start when you open it."
+                };
+            }
+            catch
+            {
+                startup.SelectedIndex=(int)active;
+                help.Text="Startup change cancelled or denied. Check Windows Task Scheduler permissions.";
+            }
+            finally {startup.IsEnabled=true;}
         };
         var quit=new Button {Content="Quit DeskLink",HorizontalAlignment=HorizontalAlignment.Right};
         quit.Click+=(_,_)=>Quit();
         var footer=new Grid();
         footer.Children.Add(startup);
         footer.Children.Add(quit);
+        quit.VerticalAlignment=VerticalAlignment.Bottom;
         stack.Children.Add(footer);
+        stack.Children.Add(help);
         return new ScrollViewer {Content=stack};
     }
 }
