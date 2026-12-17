@@ -1,5 +1,8 @@
+using Windows.Media;
 using Windows.Media.Control;
+using Windows.Storage.Streams;
 using System.Text.Json;
+using NAudio.CoreAudioApi;
 using Manager = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager;
 using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 
@@ -22,57 +25,149 @@ sealed class Media : IDisposable
     Session? current;
     int dirty=1;
     string title="",artist="",album="";
+    IRandomAccessStreamReference? thumbnail;
+    string? artwork;
     void Changed(Session sender, MediaPropertiesChangedEventArgs args) => Interlocked.Exchange(ref dirty,1);
+
+    // Resolve the default output on each operation to follow headphone and speaker changes.
+    static (float level,bool muted) Audio(string action="read",JsonElement value=default)
+    {
+        using var devices=new MMDeviceEnumerator();
+        using var device=devices.GetDefaultAudioEndpoint(DataFlow.Render,Role.Multimedia);
+        var output=device.AudioEndpointVolume;
+        switch(action)
+        {
+            case "volume":
+                var level=value.GetSingle();
+                if(!float.IsFinite(level) || level<0 || level>1) throw new JsonException();
+                output.MasterVolumeLevelScalar=level;
+                break;
+            case "mute": output.Mute=value.GetBoolean(); break;
+            case "up": case "down":
+                output.MasterVolumeLevelScalar=Math.Clamp(output.MasterVolumeLevelScalar+(action=="up"?.05f:-.05f),0,1);
+                break;
+        }
+        return (output.MasterVolumeLevelScalar,output.Mute);
+    }
+
+    public async Task<(byte[] bytes,string mime)?> Artwork(string id)
+    {
+        if (!Enabled || id!=artwork || thumbnail==null || dirty!=0) return null;
+        using var stream=await thumbnail.OpenReadAsync();
+        if(stream.Size is < 8 or > 2097152) return null;
+        using var reader=new DataReader(stream.GetInputStreamAt(0));
+        var bytes=new byte[(int)stream.Size];
+        if(await reader.LoadAsync((uint)bytes.Length)!=bytes.Length) return null;
+        reader.ReadBytes(bytes);
+        if(!Enabled || dirty!=0) return null;
+        if(bytes is [137,80,78,71,13,10,26,10,..]) return (bytes,"image/png");
+        if(bytes is [255,216,255,..]) return (bytes,"image/jpeg");
+        return null;
+    }
 
     public async Task<string> Read()
     {
-        manager ??= await Manager.RequestAsync();
-        var session=manager.GetCurrentSession();
-        if (session!=current)
+        float? volume=null;
+        bool? muted=null;
+        try { (volume,muted)=Audio(); } catch { /* No active render endpoint. */ }
+        try
         {
-            Dispose();
-            current=session;
-            if (session!=null) session.MediaPropertiesChanged+=Changed;
-            dirty=1;
-            title=artist=album="";
+            manager ??= await Manager.RequestAsync();
+            var session=manager.GetCurrentSession();
+            if (session!=current)
+            {
+                Dispose();
+                current=session;
+                if (session!=null) session.MediaPropertiesChanged+=Changed;
+            }
+            if (session!=null)
+            {
+                if (Interlocked.Exchange(ref dirty,0)!=0)
+                {
+                    title=artist=album="";
+                    thumbnail=null;
+                    artwork=null;
+                    try {
+                        var info=await session.TryGetMediaPropertiesAsync();
+                        title=info.Title;
+                        artist=info.Artist;
+                        album=info.AlbumTitle;
+                        thumbnail=info.Thumbnail;
+                        if(thumbnail!=null) artwork=Guid.NewGuid().ToString("N");
+                    } catch {dirty=1;}
+                }
+                var playback=session.GetPlaybackInfo();
+                var controls=playback.Controls;
+                string state=playback.PlaybackStatus switch {
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing=>"playing",
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused=>"paused",
+                    _=>"idle"
+                };
+                double? duration=null,position=null;
+                try {
+                    var line=session.GetTimelineProperties();
+                    var seconds=(line.EndTime-line.StartTime).TotalSeconds;
+                    if(seconds is >0 and <31536000)
+                    {
+                        duration=seconds;
+                        double elapsed=state=="playing" ? Math.Max(0,(DateTimeOffset.UtcNow-line.LastUpdatedTime).TotalSeconds)*(playback.PlaybackRate??1) : 0;
+                        position=Math.Clamp((line.Position-line.StartTime).TotalSeconds+elapsed,0,seconds);
+                    }
+                } catch { /* Some live sessions do not expose a timeline. */ }
+                string? repeat=playback.AutoRepeatMode switch {
+                    MediaPlaybackAutoRepeatMode.Track=>"one", MediaPlaybackAutoRepeatMode.List=>"all",
+                    MediaPlaybackAutoRepeatMode.None=>"off", _=>null
+                };
+                return JsonSerializer.Serialize(new {state,title,artist,album,volume,muted,artwork,
+                    duration,position,updated=DateTimeOffset.UtcNow,repeat,shuffle=playback.IsShuffleActive,
+                    canShuffle=controls.IsShuffleEnabled,canRepeat=controls.IsRepeatEnabled,
+                    seek=controls.IsPlaybackPositionEnabled && duration.HasValue,
+                    play=controls.IsPlayEnabled,pause=controls.IsPauseEnabled,stop=controls.IsStopEnabled,
+                    next=controls.IsNextEnabled,previous=controls.IsPreviousEnabled});
+            }
         }
-        if (session==null) return """{"state":"idle"}""";
-        if (Interlocked.Exchange(ref dirty,0)!=0)
-        {
-            try {
-                var info=await session.TryGetMediaPropertiesAsync();
-                title=info.Title;
-                artist=info.Artist;
-                album=info.AlbumTitle;
-            } catch {dirty=1; title=artist=album="";}
-        }
-        var playback=session.GetPlaybackInfo();
-        var controls=playback.Controls;
-        string state=playback.PlaybackStatus switch {
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing=>"playing",
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused=>"paused",
-            _=>"idle"
-        };
-        return JsonSerializer.Serialize(new {state,title,artist,album,
-            play=controls.IsPlayEnabled,pause=controls.IsPauseEnabled,
-            next=controls.IsNextEnabled,previous=controls.IsPreviousEnabled});
+        catch {Dispose();}
+        return JsonSerializer.Serialize(new {state="idle",volume,muted});
     }
 
-    public async Task<bool> Command(string command)
+    public async Task<bool> Command(string command,JsonElement value)
     {
-        if (!Enabled || manager?.GetCurrentSession() is not Session session) return false;
+        if (!Enabled) return false;
+        if(command is "volume" or "mute" or "up" or "down")
+        {
+            Audio(command,value);
+            return true;
+        }
+        if(manager?.GetCurrentSession() is not Session session) return false;
+        if(command=="seek")
+        {
+            var line=session.GetTimelineProperties();
+            double seconds=value.GetDouble();
+            if(!double.IsFinite(seconds) || seconds<0 || seconds>(line.EndTime-line.StartTime).TotalSeconds)
+                throw new JsonException();
+            return await session.TryChangePlaybackPositionAsync((line.StartTime+TimeSpan.FromSeconds(seconds)).Ticks);
+        }
         return command switch {
             "play"=>await session.TryPlayAsync(),
             "pause"=>await session.TryPauseAsync(),
+            "stop"=>await session.TryStopAsync(),
             "next"=>await session.TrySkipNextAsync(),
             "previous"=>await session.TrySkipPreviousAsync(),
+            "shuffle"=>await session.TryChangeShuffleActiveAsync(value.GetBoolean()),
+            "repeat"=>await session.TryChangeAutoRepeatModeAsync(value.GetString() switch {
+                "off"=>MediaPlaybackAutoRepeatMode.None,"one"=>MediaPlaybackAutoRepeatMode.Track,
+                "all"=>MediaPlaybackAutoRepeatMode.List,_=>throw new JsonException()}),
             _=>false
         };
     }
 
     public void Dispose()
     {
-        if (current!=null) current.MediaPropertiesChanged-=Changed;
+        if(current!=null) current.MediaPropertiesChanged-=Changed;
         current=null;
+        title=artist=album="";
+        thumbnail=null;
+        artwork=null;
+        dirty=1;
     }
 }

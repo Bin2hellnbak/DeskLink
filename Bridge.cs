@@ -17,7 +17,11 @@ namespace DeskLink;
 
 sealed class Bridge
 {
+#if TESTING
+    const int Port=48527;
+#else
     const int Port=48526;
+#endif
     #if TESTING
     static readonly string Folder=Path.Combine(Path.GetTempPath(),"DeskLinkCheck"+Guid.NewGuid().ToString("N"));
 #else
@@ -98,10 +102,26 @@ sealed class Bridge
                 Lighting.Apply(await reader.ReadToEndAsync(deadline.Token));
                 ctx.Response.StatusCode=204;
             }
-            else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
-                && action.Value is "/play" or "/pause" or "/previous" or "/next")
+            else if(req.Method=="GET" && Media.Enabled && req.Path=="/v1/media/artwork")
             {
-                ctx.Response.StatusCode=await media.Command(action.Value[1..]) ? 204 : 409;
+                var image=await media.Artwork(req.Query["id"].ToString());
+                if(image is { } img) await Results.Bytes(img.bytes,img.mime).ExecuteAsync(ctx);
+                else ctx.Response.StatusCode=404;
+            }
+            else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
+                && action.Value is "/play" or "/pause" or "/previous" or "/next" or "/stop"
+                    or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
+            {
+                JsonElement value=default;
+                if(action.Value is "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
+                {
+                    if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
+                    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                    deadline.CancelAfter(3000);
+                    using var json=await JsonDocument.ParseAsync(req.Body,new(){MaxDepth=2},deadline.Token);
+                    value=json.RootElement.GetProperty("value").Clone();
+                }
+                ctx.Response.StatusCode=await media.Command(action.Value[1..],value) ? 204 : 409;
             }
             else ctx.Response.StatusCode=404;
         }

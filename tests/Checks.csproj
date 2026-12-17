@@ -7,6 +7,7 @@
 <DefineConstants>TESTING</DefineConstants>
 </PropertyGroup>
 <ItemGroup>
+<PackageReference Include="NAudio.Wasapi" Version="2.2.1"/>
 <Compile Include="../Lighting.cs"/>
 <Compile Include="../Bridge.cs"/><Compile Include="../Media.cs"/>
 <FrameworkReference Include="Microsoft.AspNetCore.App"/><PackageReference Include="Makaretu.Dns.Multicast.New" Version="0.38.0"/>

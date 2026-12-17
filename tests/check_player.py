@@ -13,6 +13,8 @@ for path in folder.glob("*.py"):
 
 class Feature(IntFlag):
     PLAY, PAUSE, NEXT_TRACK, PREVIOUS_TRACK = 1, 2, 4, 8
+    VOLUME_SET, VOLUME_STEP, VOLUME_MUTE, STOP = 16, 32, 64, 128
+    SEEK, SHUFFLE_SET, REPEAT_SET = 256, 512, 1024
 
 class DeskEntity:
     async def send(self, path, body):
@@ -34,6 +36,26 @@ assert player.state == "playing" and player.media_title == "Demo"
 assert player.supported_features == Feature.PAUSE
 asyncio.run(player.async_media_pause())
 assert player.sent == ("media/pause", {})
+player.value = {"state":"idle","volume":0.0,"muted":False}
+assert player.volume_level == 0 and player.is_volume_muted is False
+assert player.supported_features == Feature.VOLUME_SET | Feature.VOLUME_STEP | Feature.VOLUME_MUTE
+asyncio.run(player.async_set_volume_level(0.24))
+assert player.sent == ("media/volume", {"value":0.24})
+asyncio.run(player.async_mute_volume(True))
+assert player.sent == ("media/mute", {"value":True})
+asyncio.run(player.async_volume_up())
+assert player.sent == ("media/up", {})
+asyncio.run(player.async_volume_down())
+assert player.sent == ("media/down", {})
+player.value = {"state":"playing","duration":120,"position":15,"seek":True,"canRepeat":True,"canShuffle":True}
+assert player.media_duration == 120 and player.media_position == 15
+assert player.supported_features == Feature.SEEK | Feature.REPEAT_SET | Feature.SHUFFLE_SET
+asyncio.run(player.async_media_seek(40))
+assert player.sent == ("media/seek", {"value":40})
+asyncio.run(player.async_set_repeat("all"))
+assert player.sent == ("media/repeat", {"value":"all"})
+asyncio.run(player.async_set_shuffle(False))
+assert player.sent == ("media/shuffle", {"value":False})
 player.value = None
 assert player.state is None and player.media_title is None
 light = entity("light.py", "Lighting")

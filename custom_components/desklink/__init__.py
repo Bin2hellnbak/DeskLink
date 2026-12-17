@@ -40,6 +40,10 @@ class Api:
                     return None
                 if response.status != 200:
                     raise Offline(f"DeskLink returned {response.status}")
+                if path.startswith("media/artwork?"):
+                    if response.content_type not in ("image/png", "image/jpeg") or not 0 < (response.content_length or 0) <= 2097152:
+                        raise Offline("Invalid artwork")
+                    return await response.read(), response.content_type
                 return await response.json()
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             raise Offline("Cannot reach DeskLink securely") from exc

@@ -45,7 +45,7 @@ try {
     Console.WriteLine("mDNS discovery passed");
     var pair=api.PairingKey.Split('.');
     var handler=new HttpClientHandler {UseProxy=false,ServerCertificateCustomValidationCallback=(_,cert,_,_)=>cert!.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)==pair[0]};
-    using var client=new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:48526/v1/")};
+    using var client=new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:48527/v1/")};
     Check((int)(await client.GetAsync("state")).StatusCode==401);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
     using var root=Registry.CurrentUser.CreateSubKey(Lighting.Path);
@@ -60,6 +60,37 @@ try {
     var state=doc.RootElement;
     Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
     Check(state.GetProperty("memory").GetInt32()>0 && state.GetProperty("cpu").GetDouble()>=0);
+    Media.Enabled=false;
+    Check((int)(await client.PostAsync("media/up",null)).StatusCode==404);
+    Check((int)(await client.GetAsync("media/artwork?id=test")).StatusCode==404);
+    Media.Enabled=true;
+    async Task<int> SendValue(string action,object value) {
+        using var content=new StringContent(JsonSerializer.Serialize(new {value}),System.Text.Encoding.UTF8,"application/json");
+        using var response=await client.PostAsync("media/"+action,content);
+        return (int)response.StatusCode;
+    }
+    Check(await SendValue("volume",1.5)==400);
+    Check(await SendValue("volume",-1)==400);
+    Check(await SendValue("mute","false")==400);
+    using var now=JsonDocument.Parse(await client.GetStringAsync("state"));
+    var player=now.RootElement.GetProperty("media");
+    if(player.GetProperty("volume").ValueKind==JsonValueKind.Number)
+    {
+        var level=player.GetProperty("volume").GetSingle();
+        var mute=player.GetProperty("muted").GetBoolean();
+        Check(level is >= 0 and <= 1);
+        Check(await SendValue("volume",level)==204);
+        Check(await SendValue("mute",mute)==204);
+        using var updated=JsonDocument.Parse(await client.GetStringAsync("state"));
+        var result=updated.RootElement.GetProperty("media");
+        Check(Math.Abs(result.GetProperty("volume").GetSingle()-level)<.001 && result.GetProperty("muted").GetBoolean()==mute);
+        Console.WriteLine("Windows volume and mute round trip passed");
+    } else Console.WriteLine("No audio endpoint");
+    if(player.TryGetProperty("artwork",out var art) && art.GetString()!=null) {
+        var image=await client.GetAsync("media/artwork?id="+art.GetString());
+        Console.WriteLine("Artwork: "+image.StatusCode);
+    }
+    Console.WriteLine("Media disabled and invalid payload checks passed");
     api.Revoke();
     Check((int)(await client.GetAsync("state")).StatusCode==401);
     Console.WriteLine("HTTPS, pin, auth, control, metrics and revocation passed");
