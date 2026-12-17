@@ -23,9 +23,21 @@ try {
     Check(Lighting.Read()==new Light(false,72,23,197,250,false,0));
     Console.WriteLine("Passed");
 } finally { Registry.CurrentUser.DeleteSubKeyTree(Lighting.Path,false); }
+Check(SessionNames.Fallback(@"C:\Apps\music_player.exe")=="Music player");
+Check(SessionNames.Fallback("Vendor.Sample_123!App")=="Sample");
+Check(SessionNames.Fallback("308046B0AF4A39CB")=="Media player");
+Check(SessionNames.Fallback("{d0b39541-e4b7-4f31-b904-2d1440d0477e}")=="Media player");
+Check(SessionNames.Unique("Firefox",["firefox","Firefox (2)"])=="Firefox (3)");
+Check(SessionNames.Unique("Automatic",[])=="Automatic (2)");
+Check(SessionNames.Unique("DeskLink",[])=="DeskLink (2)");
+Console.WriteLine("Firefox lookup: "+SessionNames.Resolve("308046B0AF4A39CB"));
+Console.WriteLine("Windows music lookup: "+SessionNames.Resolve("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"));
 using(var media=new Media()){
     using var snapshot=JsonDocument.Parse(await media.Read());
     Console.WriteLine("Media session read: "+snapshot.RootElement.GetProperty("state").GetString());
+    var names=snapshot.RootElement.GetProperty("sessions").EnumerateArray().Select(x=>x.GetString()).ToArray();
+    Check(!names.Contains("308046B0AF4A39CB"));
+    Console.WriteLine("Firefox present in live sources: "+names.Contains("Firefox"));
     var events=media.Notifications ?? throw new Exception("Audio endpoint listener was not registered");
     void Wake(Action notify) {
         long before=media.Revision;

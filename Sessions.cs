@@ -102,19 +102,20 @@ sealed partial class Media
         manager.SessionsChanged+=OnList;
     }
 
+    readonly Dictionary<string,string> sessionNames=new(StringComparer.Ordinal);
     Dictionary<string,Session> Sessions()
     {
         var result=new Dictionary<string,Session>(StringComparer.OrdinalIgnoreCase);
         if(manager==null) return result;
         foreach(var s in manager.GetSessions())
         {
-            var label=Path.GetFileName(s.SourceAppUserModelId).Split('!')[0].Split('_')[0];
-            if(label.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)) label=label[..^4];
-            if(label.Length==0) label="Player";
-            if(label.Length>80) label=label[..80];
-            string name=label;
-            for(int n=2;result.ContainsKey(name) || name==Auto || name==Local;n++) name=$"{label} ({n})";
-            result.Add(name,s);
+            string id=s.SourceAppUserModelId??"";
+            if(!sessionNames.TryGetValue(id,out var label))
+            {
+                if(sessionNames.Count>=128) sessionNames.Clear();
+                sessionNames[id]=label=SessionNames.Resolve(id);
+            }
+            result.Add(SessionNames.Unique(label,result.Keys),s);
         }
         return result;
     }
@@ -156,6 +157,7 @@ sealed partial class Media
 
     public void Dispose()
     {
+        sessionNames.Clear();
         Detach();
         if(manager!=null)
         {
