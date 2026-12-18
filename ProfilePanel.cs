@@ -14,7 +14,7 @@ public partial class App
         var section=new Expander {Header="Display profiles",Content=panel,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         var summary=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=13};
-        var feedback=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=12,Visibility=Visibility.Collapsed};
+        var feedback=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=14,Visibility=Visibility.Collapsed};
         var first=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
         var save=new Button {Content="Save current layout",Style=(Style)Resources["AccentButtonStyle"]};
         var settings=new Button {Content="Display settings"};

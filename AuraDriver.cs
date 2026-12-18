@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Threading.Channels;
 using System.Reflection;
 using System.Xml;
 using System.Xml.Linq;
@@ -11,11 +12,11 @@ namespace DeskLink;
 sealed class AuraDriver : IRgbDriver
 {
     Process? worker;
-    Task<string?>? response;
-    long deadline;
-    int? pending;
+    Channel<int>? updates;
+    Task? pump;
     int service;
-    public string Status {get;private set;}="Connecting to Aura";
+    volatile string status="Connecting to Aura";
+    public string Status=>status;
 
     static int ServiceId()
     {
@@ -24,48 +25,60 @@ sealed class AuraDriver : IRgbDriver
         finally {foreach(var process in processes) process.Dispose();}
     }
 
-    public async Task Set(int color)
+    internal static Channel<int> Queue()=>Channel.CreateBounded<int>(new BoundedChannelOptions(1) {
+        SingleReader=true,SingleWriter=true,FullMode=BoundedChannelFullMode.DropOldest
+    });
+
+    // Keep only the latest slider value. A reply wakes the pump immediately,
+    // independently of the periodic service health check.
+    internal static async Task Drain(ChannelReader<int> reader,Func<int,Task> send)
+    {
+        while(await reader.WaitToReadAsync().ConfigureAwait(false)) {
+            if(reader.TryRead(out int color)) await send(color).ConfigureAwait(false);
+        }
+    }
+
+    public Task Set(int color)
     {
         if(worker==null) {
             service=ServiceId();
-            worker=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
+            var process=worker=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
                 UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
                 WorkingDirectory=AppContext.BaseDirectory
             }) ?? throw new IOException();
-            Status="Connecting to Aura";
+            status="Connecting to Aura";
+            updates=Queue();
+            pump=Drain(updates.Reader,async value=>{
+                await process.StandardInput.WriteLineAsync(value.ToString("X6"));
+                string? reply=await process.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                status=reply switch {
+                    "1"=>"Motherboard", "2"=>"GPU", "3"=>"Motherboard + GPU", _=>throw new IOException()
+                };
+            });
         }
-        pending=color;
-        await Check();
+        if(worker.HasExited || pump!.IsCompleted || !updates!.Writer.TryWrite(color)) throw new IOException();
+        return Task.CompletedTask;
     }
 
-    public async Task Check()
+    public Task Check()
     {
-        if(worker==null || worker.HasExited || ServiceId()!=service) throw new IOException();
-        if(response!=null) {
-            if(!response.IsCompleted && Environment.TickCount64<deadline) return;
-            Status=await response.WaitAsync(TimeSpan.FromSeconds(1)) switch {
-                "1"=>"Motherboard", "2"=>"GPU", "3"=>"Motherboard + GPU", _=>throw new IOException()
-            };
-            response=null;
-        }
-        if(pending is int color) {
-            await worker.StandardInput.WriteLineAsync(color.ToString("X6"));
-            pending=null;
-            deadline=Environment.TickCount64+15000;
-            response=worker.StandardError.ReadLineAsync();
-            // Drain normal replies immediately so a rapid second colour does
-            // not wait for the next health check. Cold starts stay asynchronous.
-            if(await Task.WhenAny(response,Task.Delay(350))==response) await Check();
-        }
+        if(worker==null || worker.HasExited || pump!.IsCompleted || ServiceId()!=service) throw new IOException();
+        return Task.CompletedTask;
     }
 
     public async Task Release()
     {
         using var process=worker;
         worker=null;
-        response=null;
-        pending=null;
-        if(process==null || process.HasExited) return;
+        updates?.Writer.TryComplete();
+        updates=null;
+        var draining=pump;
+        pump=null;
+        if(process==null) return;
+        try {
+            if(draining!=null) await draining.WaitAsync(TimeSpan.FromSeconds(1));
+        } catch {}
+        if(process.HasExited) return;
         process.StandardInput.Close();
         try {await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));}
         catch(TimeoutException) {if(!process.HasExited) process.Kill();}

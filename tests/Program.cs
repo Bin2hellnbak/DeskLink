@@ -334,6 +334,24 @@ Check(painted.Applied==3);
 Check(System.Xml.Linq.XElement.Parse(painted.Script).Descendants("hue").Select(h=>h.Value).SequenceEqual(["0.824837","0.824837","0","0"]));
 Check(AuraDriver.Paint(fixture,inventory.Replace("VGA card","Disconnected"),0).Applied==1);
 Console.WriteLine("ASUS static colour, board, GPU and excluded DRAM/strip checks passed");
+var colorQueue=AuraDriver.Queue();
+var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var ack=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var delivered=new List<int>();
+var drain=AuraDriver.Drain(colorQueue.Reader,async color=>{
+    delivered.Add(color);
+    entered.TrySetResult();
+    await ack.Task;
+});
+colorQueue.Writer.TryWrite(1);
+await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+for(int i=2;i<=100;i++) colorQueue.Writer.TryWrite(i);
+colorQueue.Writer.Complete();
+ack.SetResult();
+await drain.WaitAsync(TimeSpan.FromSeconds(1));
+Check(delivered.SequenceEqual([1,100]));
+Console.WriteLine("Aura burst coalescing and immediate reply handling passed");
+
 var mock=new FakeRgb();
 var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{});
 try {

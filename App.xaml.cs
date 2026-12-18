@@ -97,7 +97,7 @@ public partial class App : Application
         {
             window.Content=Panel();
             double scale=Tray.GetDpiForWindow(WindowNative.GetWindowHandle(window))/96.0;
-            window.AppWindow.Resize(new SizeInt32((int)(516*scale),(int)(760*scale)));
+            window.AppWindow.Resize(new SizeInt32((int)(552*scale),(int)(760*scale)));
         }
         Refresh();
         timer.Start();
@@ -130,7 +130,7 @@ public partial class App : Application
         // Never reuse a control that an incomplete visual tree may still own.
         rgbRows.Clear();
         status=new TextBlock {Text=status.Text,TextWrapping=TextWrapping.Wrap,MaxLines=3};
-        summary=new TextBlock {FontSize=12,Opacity=.75,TextWrapping=TextWrapping.Wrap};
+        summary=new TextBlock {FontSize=14,Opacity=.9,TextWrapping=TextWrapping.Wrap};
         swatch=new Border {Width=32,Height=32,CornerRadius=new(16)};
         var stack=new StackPanel {Spacing=14,Margin=new Thickness(24,16,24,20)};
         stack.Children.Add(new TextBlock {Text="DeskLink",Style=(Style)Resources["TitleTextBlockStyle"]});
@@ -166,7 +166,7 @@ public partial class App : Application
             item.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
             var labels=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
             labels.Children.Add(new TextBlock {Text=name,FontSize=16});
-            var hint=new TextBlock {Text=light.Status,FontSize=12,Opacity=.75,TextWrapping=TextWrapping.Wrap};
+            var hint=new TextBlock {Text=light.Status,FontSize=14,Opacity=.9,TextWrapping=TextWrapping.Wrap};
             rgbRows.Add((light,hint));
             labels.Children.Add(hint);
             item.Children.Add(labels);
@@ -190,9 +190,12 @@ public partial class App : Application
         AddLighting("ASUS Aura · Motherboard and GPU",bridge.Aura);
         var toggle=new ToggleSwitch {IsOn=Media.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
         var player=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
+        player.ColumnDefinitions.Add(new());
+        player.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        Grid.SetColumn(toggle,1);
         var label=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
         label.Children.Add(new TextBlock {Text="Media player",FontSize=16});
-        label.Children.Add(new TextBlock {Text="Playback, announcements and PC shutdown",FontSize=12,Opacity=.75});
+        label.Children.Add(new TextBlock {Text="Playback, announcements and PC shutdown",TextWrapping=TextWrapping.Wrap,FontSize=14,Opacity=.9});
         player.Children.Add(label);
         player.Children.Add(toggle);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle,"Media player");
@@ -269,7 +272,7 @@ public partial class App : Application
         startup.Items.Add("Standard");
         startup.Items.Add("High priority");
         var help=new TextBlock {Text="Both modes start silently. High priority uses Task Scheduler to start earlier at sign-in.",
-            TextWrapping=TextWrapping.Wrap,FontSize=12,Opacity=.75};
+            TextWrapping=TextWrapping.Wrap,FontSize=14,Opacity=.9};
         StartMode active;
         try {active=SignIn.Current();}
         catch {active=StartMode.Off;help.Text="Windows startup status unavailable.";}
