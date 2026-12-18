@@ -30,12 +30,11 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     int? appliedRevision;
     long retryAt;
 
-    // The enabled marker doubles as the per-user iCUE preference. A plain
+    // The enabled marker doubles as the per-user RGB preference. A plain
     // "1" from older versions means enabled but under vendor control.
     static readonly JsonSerializerOptions SavedFields=new(){IgnoreReadOnlyProperties=true};
     void SaveOverride(RgbState? target)
     {
-        if(driver is not IReconnectableRgb) return;
         string temp=flag+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             File.WriteAllText(temp,target==null ? "1" : JsonSerializer.Serialize(target,SavedFields));
@@ -46,7 +45,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
 
     public async Task Resume()
     {
-        if(driver is not IReconnectableRgb || !enabled) return;
+        if(!enabled) return;
         await gate.WaitAsync();
         try {
             if(!enabled || monitor!=null || new FileInfo(flag).Length is <=1 or >1024) return;
@@ -77,7 +76,11 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
 
     void Waiting()
     {
-        const string message="Waiting for iCUE · Check SDK access and Memory Mode";
+        string message=driver switch {
+            IReconnectableRgb=>"Waiting for iCUE · Check SDK access and Memory Mode",
+            AuraDriver=>"Waiting for ASUS Aura · Check Aura Sync and LightingService",
+            _=>"Waiting for Razer · Check Chroma Apps"
+        };
         appliedRevision=null;
         if(error==message) return;
         error=message;
@@ -87,7 +90,20 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     async Task RefreshDriver()
     {
         if(driver is not IReconnectableRgb sdk) {
-            await driver.Check();
+            if(Environment.TickCount64<retryAt) return;
+            try {
+                if(appliedRevision==null) {
+                    await driver.Set(state.Color);
+                    appliedRevision=0;
+                    error=null;
+                    signal();
+                } else await driver.Check();
+            }
+            catch {
+                try {await driver.Release();} catch {}
+                Waiting();
+                if(driver is AuraDriver) retryAt=Environment.TickCount64+30000;
+            }
             return;
         }
         // The iCUE SDK reconnects itself. A new session can be fully online
@@ -117,7 +133,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     public bool Enabled=>enabled;
     public RgbState? State=>enabled ? state : null;
     public string Status=>!enabled ? "Off · Leave lighting to other apps" :
-        error ?? (!state.Controlled ? "Ready · Waiting for Home Assistant" :
+        error ?? (driver is AuraDriver aura && state.Controlled ? aura.Status+" · " : "") + (!state.Controlled ? "Ready · Waiting for Home Assistant" :
         state.Enabled ? $"Solid · #{state.R:X2}{state.G:X2}{state.B:X2} · {state.Level}%" : "LEDs off · Controlled by DeskLink");
 
     public async Task Enable(bool value)
@@ -146,13 +162,6 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
         error=null;
     }
 
-    async Task Failed()
-    {
-        await Release();
-        error=driver is Icue ? "Check iCUE SDK and Device Memory Mode" : "Check Razer Chroma Apps and try again";
-        signal();
-    }
-
     async Task MonitorSession(CancellationToken stop)
     {
         try {
@@ -164,7 +173,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
                     if(stop.IsCancellationRequested) return;
                     await RefreshDriver();
                 }
-                catch {await Failed();return;}
+                catch {Waiting();}
                 finally {gate.Release();}
             }
         }
@@ -189,13 +198,13 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
                 var target=state.Apply(payload);
                 if(target!=state) SaveOverride(target);
                 var sdk=driver as IReconnectableRgb;
-                int? revision=sdk?.Revision;
+                int revision=sdk?.Revision ?? 0;
                 try {
                     await driver.Set(target.Color);
                     Track(target,revision);
                 }
                 catch {
-                    if(sdk==null) {await Failed();return 409;}
+                    if(sdk==null) try {await driver.Release();} catch {}
                     // Keep the newest command, including OFF, through an outage.
                     Track(target,null);
                     Waiting();

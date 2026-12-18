@@ -281,10 +281,10 @@ try {
         using var response=await client.PostAsync(path,body);
         return (int)response.StatusCode;
     }
-    foreach(string name in new[]{"icue","chroma"})
+    foreach(string name in new[]{"icue","chroma","aura"})
     {
         Check(await InvalidRgb(name)==404);
-        var vendor=name=="icue"?api.Corsair:api.Razer;
+        var vendor=name=="icue"?api.Corsair:name=="aura"?api.Aura:api.Razer;
         await vendor.Enable(true);
         using var info=JsonDocument.Parse(await client.GetStringAsync("state"));
         Check(!info.RootElement.GetProperty(name).GetProperty("controlled").GetBoolean());
@@ -314,6 +314,8 @@ Check(Field("RunLevel")!="HighestAvailable" && Field("Priority")=="5");
 Check(Field("ExecutionTimeLimit")=="PT0S");
 Console.WriteLine("Silent logon task XML and least privilege checks passed");
 
+Check(AuraDriver.DeviceMask(0x10000)==1 && AuraDriver.DeviceMask(0x20000)==2);
+Check(AuraDriver.DeviceMask(0)==0 && AuraDriver.DeviceMask(0x40000)==0);
 var mock=new FakeRgb();
 var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{});
 try {
@@ -325,7 +327,20 @@ try {
     Check(await rgb.Command("""{"state":"ON"}""",()=>true)==204 && mock.Last==0x320080);
     Check(await rgb.Command("""{"release":true}""",()=>true)==204 && mock.Last==null);
     mock.Fail=true;
-    Check(await rgb.Command(solid,()=>true)==409 && !rgb.State!.Controlled);
+    Check(await rgb.Command(solid,()=>true)==409 && rgb.State!.Controlled);
+    mock.Fail=false;
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+    await rgb.Close();
+    await rgb.Resume();
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+    mock.Fail=true;
+    await rgb.Tick();
+    Check(mock.Last==null && rgb.State!.Controlled);
+    mock.Fail=false;
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
 } finally {await rgb.Enable(false);}
 Check(Chroma.Validate("http://localhost:60655/chromasdk").Length>0);
 foreach(var url in new[]{"http://localhost:1234/other","http://localhost:80/chromasdk","http://example.org:6555/chromasdk","http://localhost:1234/chromasdk?x"})
@@ -443,6 +458,7 @@ sealed class FakeRgb : IRgbDriver
 {
     public int? Last;
     public bool Fail;
+    public Task Check()=>Fail ? Task.FromException(new IOException()) : Task.CompletedTask;
     public Task Set(int color){if(Fail) throw new IOException(); Last=color;return Task.CompletedTask;}
     public Task Release(){Last=null;return Task.CompletedTask;}
 }

@@ -25,6 +25,11 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if(Environment.GetCommandLineArgs() is [_, "--aura-worker"]) {
+            AuraDriver.RunWorker();
+            Exit();
+            return;
+        }
         if (ProfileCommand.Handle(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (DisplayGuard.Handle(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (SignIn.HandleHelper(Environment.GetCommandLineArgs())) { Exit(); return; }
@@ -168,6 +173,7 @@ public partial class App : Application
         }
         AddLighting("Corsair iCUE",bridge.Corsair);
         AddLighting("Razer Chroma",bridge.Razer);
+        AddLighting("ASUS Aura · Motherboard and GPU",bridge.Aura);
         var toggle=new ToggleSwitch {IsOn=Media.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
         var player=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
         var label=new StackPanel {VerticalAlignment=VerticalAlignment.Center};

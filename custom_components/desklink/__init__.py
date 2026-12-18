@@ -53,6 +53,8 @@ class Api:
                     raise HomeAssistantError("Could not apply display profile. Check connected monitors and the saved layout in DeskLink.")
                 if response.status == 409 and path == "icue":
                     raise HomeAssistantError("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
+                if response.status == 409 and path == "aura":
+                    raise HomeAssistantError("Check ASUS Aura Sync and LightingService. DeskLink will retry automatically.")
                 if response.status == 409 and path == "chroma":
                     raise HomeAssistantError("Check that Razer Chroma Apps is running and DeskLink is allowed, then retry")
                 if response.status == 204:

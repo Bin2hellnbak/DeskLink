@@ -23,7 +23,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class Lighting(DeskEntity, LightEntity):
     _attr_supported_color_modes = {ColorMode.RGB}
     _attr_color_mode = ColorMode.RGB
-    _names = {"icue": "Corsair iCUE", "chroma": "Razer Chroma", "light": "Dynamic Lighting"}
+    _names = {"icue": "Corsair iCUE", "chroma": "Razer Chroma", "aura": "ASUS Aura", "light": "Dynamic Lighting"}
 
     @property
     def targets(self):

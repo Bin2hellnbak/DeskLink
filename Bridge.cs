@@ -65,6 +65,7 @@ sealed class Bridge
     readonly Media media=new();
     public VendorLight Corsair {get;}
     public VendorLight Razer {get;}
+    public VendorLight Aura {get;}
     public DisplayProfiles Profiles {get;}
     public Bridge()
     {
@@ -76,6 +77,7 @@ sealed class Bridge
         Profiles=new(Folder,media.Signal);
         Corsair=new(Path.Combine(Folder,"icue.enabled"),new Icue(),media.Signal);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal);
+        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(),media.Signal);
     }
     volatile UnicastIPAddressInformation[] addresses=[];
     void RefreshAddresses()=>addresses=NetworkInterface.GetAllNetworkInterfaces()
@@ -104,7 +106,7 @@ sealed class Bridge
             catch { }
         }
         else media.Dispose();
-        return Results.Json(new {revision,displayProfile=Profiles.Refresh(),icue=Corsair.State,chroma=Razer.State,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
+        return Results.Json(new {revision,displayProfile=Profiles.Refresh(),icue=Corsair.State,chroma=Razer.State,aura=Aura.State,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
             cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
     }
 
@@ -189,9 +191,9 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
-           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma"))
+           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura"))
         {
-            var light=ctx.Request.Path=="/v1/icue" ? Corsair : Razer;
+            var light=ctx.Request.Path=="/v1/icue" ? Corsair : ctx.Request.Path=="/v1/aura" ? Aura : Razer;
             try {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
@@ -272,7 +274,7 @@ sealed class Bridge
         while(!stop.IsCancellationRequested)
         try
         {
-            await Corsair.Resume();
+            await Task.WhenAll(Corsair.Resume(),Razer.Resume(),Aura.Resume());
             using var cert=X509CertificateLoader.LoadPkcs12(Secret("identity.bin",Generate),null,X509KeyStorageFlags.UserKeySet);
             fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256);
             token=Token();
@@ -316,7 +318,7 @@ sealed class Bridge
                     } finally {dns.Unadvertise(profile);}
                 }
             }
-            finally {await app.StopAsync();await Task.WhenAll(Corsair.Close(),Razer.Close());media.Dispose();}
+            finally {await app.StopAsync();await Task.WhenAll(Corsair.Close(),Razer.Close(),Aura.Close());media.Dispose();}
         }
         catch when(stop.IsCancellationRequested) {return;}
         catch(Exception ex)

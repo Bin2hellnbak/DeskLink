@@ -51,7 +51,7 @@ async def check():
     assert light.brightness == 255 and light.rgb_color == (10,20,30) and not light.effect_list
     await light.async_turn_on(brightness=128)
     assert sent == {"light": {"state":"ON","brightness":50}}
-    for key in ("icue","chroma"):
+    for key in ("icue","chroma","aura"):
         data[key] = dict(enabled=False, controlled=False, level=100, r=255, g=255, b=255)
     assert light.effect == "Vendor profile"
     await light.async_turn_on(brightness=128, rgb_color=(1,2,3))
@@ -63,7 +63,7 @@ async def check():
     assert sent == dict.fromkeys(data, {"state":"OFF"})
     sent.clear()
     await light.async_turn_on(effect="Vendor profile")
-    assert sent == dict.fromkeys(("icue","chroma"), {"release":True})
+    assert sent == dict.fromkeys(("icue","chroma","aura"), {"release":True})
     del data["light"]
     sent.clear()
     fail = True

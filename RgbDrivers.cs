@@ -141,6 +141,8 @@ sealed class Icue : IReconnectableRgb
         {
             for(int i=0;i<count;i++)
             {
+                // Mainboard and graphics lighting are managed separately via Aura.
+                if(devices[i].Type is 512 or 1024) continue;
                 nint id=handle.AddrOfPinnedObject()+i*Marshal.SizeOf<Device>()+4;
                 if(CorsairGetLedPositions(id,positions.Length,positions,out int length)!=0 || length is <1 or >512) continue;
                 for(int j=0;j<length;j++)
