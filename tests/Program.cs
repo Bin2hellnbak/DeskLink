@@ -334,6 +334,16 @@ Check(painted.Applied==3);
 Check(System.Xml.Linq.XElement.Parse(painted.Script).Descendants("hue").Select(h=>h.Value).SequenceEqual(["0.824837","0.824837","0","0"]));
 Check(AuraDriver.Paint(fixture,inventory.Replace("VGA card","Disconnected"),0).Applied==1);
 Console.WriteLine("ASUS static colour, board, GPU and excluded DRAM/strip checks passed");
+using(var direct=new MemoryStream(new byte[]{0,0,0,3})) {
+    await AuraDriver.SendDirect(direct,0xAABBCC,CancellationToken.None);
+    Check(direct.ToArray().SequenceEqual(new byte[]{0xCC,0xBB,0xAA,3}));
+}
+foreach(byte partial in new byte[]{0,1,2}) {
+    using var direct=new MemoryStream(new byte[]{0,0,0,partial});
+    try {await AuraDriver.SendDirect(direct,0,CancellationToken.None);throw new Exception("Partial Aura reply accepted");}
+    catch(IOException) {}
+}
+Console.WriteLine("Direct RGB byte order and both-device acknowledgement passed");
 var colorQueue=AuraDriver.Queue();
 var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var ack=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

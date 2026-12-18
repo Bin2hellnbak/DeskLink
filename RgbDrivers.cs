@@ -89,6 +89,15 @@ sealed class Icue : IReconnectableRgb
     static volatile int state;
     static int revision,session;
     int? subscribed;
+    volatile int memorySession;
+    long firstWrite;
+    public bool ReadyForAura {
+        get {
+            long first=Interlocked.Read(ref firstWrite);
+            return Online && first>0 && (memorySession==Volatile.Read(ref session) ||
+                Environment.TickCount64-first>=15000);
+        }
+    }
     public bool Listening=>connected;
     public bool Online=>state==6;
     public int Revision=>Volatile.Read(ref revision);
@@ -147,11 +156,15 @@ sealed class Icue : IReconnectableRgb
                 if(CorsairGetLedPositions(id,positions.Length,positions,out int length)!=0 || length is <1 or >512) continue;
                 for(int j=0;j<length;j++)
                     leds[j]=new(){Id=positions[j].Id,R=(byte)color,G=(byte)(color>>8),B=(byte)(color>>16),A=255};
-                if(CorsairSetLedColors(id,length,leds)==0) applied++;
+                if(CorsairSetLedColors(id,length,leds)==0) {
+                    applied++;
+                    if(devices[i].Type==128) memorySession=current;
+                }
             }
         }
         finally { handle.Free(); }
         if(applied==0) throw new IOException();
+        Interlocked.CompareExchange(ref firstWrite,Environment.TickCount64,0);
     }
 
     public Task Release()
@@ -162,6 +175,7 @@ sealed class Icue : IReconnectableRgb
             subscribed=null;
             CorsairDisconnect();
         }
+        Interlocked.Exchange(ref firstWrite,0);
         connected=false;
         ready=null;
         state=0;

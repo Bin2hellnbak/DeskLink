@@ -91,9 +91,10 @@ sealed class Bridge
         Countdown=new(Folder,Notice.Show,Notice.Remove,Notice.Shutdown);
 #endif
         Profiles=new(Folder,media.Signal);
-        Corsair=new(Path.Combine(Folder,"icue.enabled"),new Icue(),media.Signal);
+        var icue=new Icue();
+        Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal);
-        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(),media.Signal);
+        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal);
     }
     volatile UnicastIPAddressInformation[] addresses=[];
     void RefreshAddresses()=>addresses=NetworkInterface.GetAllNetworkInterfaces()

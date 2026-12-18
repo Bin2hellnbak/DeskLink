@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO.Pipes;
+using System.Security.Principal;
 using System.Threading.Channels;
 using System.Reflection;
 using System.Xml;
@@ -9,19 +11,21 @@ namespace DeskLink;
 
 // Isolate slow or unavailable ASUS service calls from the tray and HTTPS server.
 // Inherited anonymous pipes carry only RGB integers and device status.
-sealed class AuraDriver : IRgbDriver
+sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
 {
     Process? worker;
     Channel<int>? updates;
     Task? pump;
-    int service;
+    CancellationTokenSource? cancel;
+    int service,directId;
     volatile string status="Connecting to Aura";
     public string Status=>status;
 
-    static int ServiceId()
+    static int ServiceId(string name="LightingService")
     {
-        var processes=Process.GetProcessesByName("LightingService");
-        try {return processes.FirstOrDefault()?.Id ?? throw new IOException();}
+        var processes=Process.GetProcessesByName(name);
+        try {return processes.FirstOrDefault(p=>p.SessionId==0)?.Id ??
+            (name=="LightingService" ? throw new IOException() : 0);}
         finally {foreach(var process in processes) process.Dispose();}
     }
 
@@ -40,52 +44,109 @@ sealed class AuraDriver : IRgbDriver
 
     public Task Set(int color)
     {
-        if(worker==null) {
+        if(updates==null) {
             service=ServiceId();
-            var process=worker=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
-                UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
-                WorkingDirectory=AppContext.BaseDirectory
-            }) ?? throw new IOException();
+            directId=ServiceId("DeskLinkAura");
             status="Connecting to Aura";
             updates=Queue();
-            pump=Drain(updates.Reader,async value=>{
-                await process.StandardInput.WriteLineAsync(value.ToString("X6"));
-                string? reply=await process.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            cancel=new();
+            pump=Run(updates.Reader,directId!=0,cancel.Token);
+        }
+        if(pump!.IsCompleted || !updates.Writer.TryWrite(color)) throw new IOException();
+        return Task.CompletedTask;
+    }
+
+    internal static async Task SendDirect(Stream stream,int value,CancellationToken token)
+    {
+        var rgb=new byte[]{(byte)value,(byte)(value>>8),(byte)(value>>16)};
+        await stream.WriteAsync(rgb,token);
+        var ack=new byte[1];
+        await stream.ReadExactlyAsync(ack,token);
+        if(ack[0]!=3) throw new IOException("Both ASUS targets must acknowledge the update.");
+    }
+
+    async Task Run(ChannelReader<int> reader,bool tryDirect,CancellationToken stop)
+    {
+        if(tryDirect) {
+            // Keep device enumeration out of iCUE's initial RAM discovery.
+            // Delay before reading so changes during sign-in are coalesced.
+            long start=Environment.TickCount64;
+            while(waitForCorsair?.Invoke()==true && Environment.TickCount64-start<60000) {
+                status="Waiting for iCUE";
+                await Task.Delay(500,stop);
+            }
+            tryDirect=waitForCorsair?.Invoke()!=true;
+        }
+        using var direct=new NamedPipeClientStream(".","DeskLink.Aura.RGB.1",PipeDirection.InOut,
+            PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous);
+        bool cold=true;
+        try {
+            if(tryDirect) {
+                status="Connecting to direct Aura";
+                try {await direct.ConnectAsync(1000,stop);}
+                catch(Exception ex) when(ex is IOException or TimeoutException or UnauthorizedAccessException) {
+                    tryDirect=false;
+                }
+            }
+            await Drain(reader,async value=>{
+                stop.ThrowIfCancellationRequested();
+                if(tryDirect) {
+                    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    timeout.CancelAfter(cold ? 45000 : 2000);
+                    try {
+                        await SendDirect(direct,value,timeout.Token);
+                        cold=false;
+                        status="Direct · Motherboard + GPU";
+                        return;
+                    }
+                    catch(Exception ex) when(ex is IOException or OperationCanceledException) {
+                        stop.ThrowIfCancellationRequested();
+                        direct.Dispose();
+                        tryDirect=false;
+                    }
+                }
+                worker??=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
+                    WorkingDirectory=AppContext.BaseDirectory
+                }) ?? throw new IOException();
+                await worker.StandardInput.WriteLineAsync(value.ToString("X6"));
+                string? reply=await worker.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15),stop);
                 status=reply switch {
-                    "1"=>"Motherboard", "2"=>"GPU", "3"=>"Motherboard + GPU", _=>throw new IOException()
+                    "1"=>"Static · Motherboard", "2"=>"Static · GPU", "3"=>"Static · Motherboard + GPU", _=>throw new IOException()
                 };
             });
         }
-        if(worker.HasExited || pump!.IsCompleted || !updates!.Writer.TryWrite(color)) throw new IOException();
-        return Task.CompletedTask;
+        finally {
+            using var process=worker;
+            worker=null;
+            if(process!=null && !process.HasExited) {
+                process.StandardInput.Close();
+                try {await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));}
+                catch(TimeoutException) {if(!process.HasExited) process.Kill();}
+            }
+        }
     }
 
     public Task Check()
     {
-        if(worker==null || worker.HasExited || pump!.IsCompleted || ServiceId()!=service) throw new IOException();
+        if(pump==null || pump.IsCompleted || worker?.HasExited==true ||
+           ServiceId()!=service || ServiceId("DeskLinkAura")!=directId) throw new IOException();
         return Task.CompletedTask;
     }
 
     public async Task Release()
     {
-        using var process=worker;
-        worker=null;
+        cancel?.Cancel();
         updates?.Writer.TryComplete();
+        if(pump!=null) try {await pump;} catch {}
+        cancel?.Dispose();
+        cancel=null;
         updates=null;
-        var draining=pump;
         pump=null;
-        if(process==null) return;
-        try {
-            if(draining!=null) await draining.WaitAsync(TimeSpan.FromSeconds(1));
-        } catch {}
-        if(process.HasExited) return;
-        process.StandardInput.Close();
-        try {await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));}
-        catch(TimeoutException) {if(!process.HasExited) process.Kill();}
     }
 
     // The generic Aura SDK starts every installed memory HAL even when the
-    // enumeration filter excludes memory. Talk only to the running service.
+    // enumeration filter excludes memory. The unprivileged fallback uses only LightingService.
     static readonly Guid Mediator=new("95775dc4-77aa-4e94-8cf6-68267eef1856");
     static readonly string ScriptPath=Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.ProgramFilesX86),"LightingService","script","LastScript.xml");
