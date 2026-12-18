@@ -27,9 +27,9 @@ Use a trusted LAN. Both devices must share an IPv4 subnet with multicast enabled
 
 ## Display profiles
 
-Open DeskLink from the tray, expand **Display profiles** and use **Display settings** to arrange the screens in Windows. Select **Save current layout**, enter a name and repeat for other layouts. Use **Apply**, **Rename** or **Delete** on a saved profile. Deleting a profile leaves the current display settings alone.
+Open DeskLink from the tray, expand **Display profiles** and use **Display settings** to arrange the screens in Windows. Select **Save current layout**, enter a name and repeat for other layouts. Select a saved profile to review each display. **Update** replaces it with your current Windows settings and keeps the name and shortcuts. You can also **Apply**, **Rename** or **Delete** a profile. Deleting a profile leaves the current display settings alone.
 
-A profile stores the active monitors, primary position, arrangement, resolution, orientation, signal scaling and refresh rate in `%LOCALAPPDATA%\DeskLink\display-profiles.json`. It does not manage HDR, Windows text scaling, monitor power or input selection. Profiles survive sign-out and restart. Windows chooses the startup layout. DeskLink reads it on startup without forcing a switch.
+A profile stores the active monitors, primary position, arrangement, resolution, orientation, signal scaling, refresh rate, Windows display scale and supported HDR state in `%LOCALAPPDATA%\DeskLink\display-profiles.json`. Scale uses the standard per-display percentages in Windows Settings through undocumented DisplayConfig DPI requests. Custom system-wide scaling, accessibility text size, monitor power and input selection are excluded. HDR is saved when Windows 11 24H2 or later reports HDR support. Mirrored screens that share a Windows display source share its scale. Older profiles keep their original settings and leave unsaved fields unmanaged. Use **Update** to capture scale and HDR for them. Profiles survive sign-out and restart. Windows chooses the startup layout. DeskLink reads it on startup without forcing a switch.
 
 Home Assistant adds **Display profile** to the PC. Use `select.select_option` with the saved name. Windows changes and switches from other clients update the selection. An unsaved layout has no selected option. The select is unavailable until there is a saved profile and a readable local display configuration. Only profile names and selection status go to Home Assistant.
 
@@ -46,7 +46,7 @@ Use the absolute path from **Copy command** if your launcher does not expand env
 
 ### Display recovery
 
-Only locally saved profiles can be selected. DeskLink requires a connected target, validates both configurations with Windows and starts a temporary recovery process before applying a change. It checks the result against the saved layout and attempts to roll back on failure. If the tray app hangs or exits during a switch, the helper attempts recovery after 15 seconds. If the previous layout cannot be restored, DeskLink asks Windows for a usable fallback. Switches use temporary display settings to preserve the Windows recovery configuration.
+Only locally saved profiles can be selected. DeskLink requires a connected target, validates both configurations with Windows and starts a temporary recovery process before applying a change. It checks the result against the saved layout and attempts to roll back on failure. If the tray app hangs or exits during a switch, the helper attempts recovery after 15 seconds. If the previous layout cannot be restored, DeskLink asks Windows for a usable fallback. DeskLink applies the layout first, then HDR and scale using the new display paths. It checks repeated Windows readings for agreement before confirming a change. Layout switches are temporary, but Windows can remember scale and HDR changes.
 
 Windows can report an active output even if a monitor is powered off, has the wrong input selected or cannot show an image. Keep the intended display connected and powered on. If you change GPU ports or reinstall a driver, you may need to save a new layout.
 

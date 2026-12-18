@@ -20,6 +20,12 @@ sealed class DisplayProfiles
     bool damaged;
     public ProfileState State=>snapshot;
     public bool Damaged=>damaged;
+    public string Describe(string? name)
+    {
+        var layout=profiles.FirstOrDefault(p=>p.Name==name)?.Layout;
+        return layout==null ? "" : string.Join(Environment.NewLine,layout.Screens.Select(s=>
+            (layout.Screens.Length>1 ? (s.X==0 && s.Y==0 ? "Primary · " : $"({s.X}, {s.Y}) · ") : "")+s.Description));
+    }
 
     public DisplayProfiles(string folder,Action signal,IDisplays? displays=null,Func<DisplayGuard?>? startGuard=null)
     {
@@ -67,7 +73,7 @@ sealed class DisplayProfiles
             Interlocked.Exchange(ref dirty,0);
             try {
                 var actual=displays.Read();
-                snapshot=new(Names(),profiles.FirstOrDefault(p=>p.Layout.Matches(actual))?.Name,true);
+                snapshot=new(Names(),profiles.OrderByDescending(p=>p.Layout.Screens.Count(s=>s.ScalePercent!=null)).FirstOrDefault(p=>p.Layout.Verified(actual))?.Name,true);
                 lastRead=Environment.TickCount64;
             }
             catch {snapshot=new(Names(),null,false);lastRead=Environment.TickCount64-13000;}
@@ -76,7 +82,7 @@ sealed class DisplayProfiles
         finally {Monitor.Exit(gate);}
     }
 
-    public void Edit(string? original,string? requested)
+    public void Edit(string? original,string? requested,bool replace=false)
     {
         lock(gate)
         {
@@ -90,16 +96,19 @@ sealed class DisplayProfiles
                 string name=Name(requested??"");
                 if(next.Any(p=>p.Name!=original && string.Equals(p.Name,name,StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException("A profile already has that name.");
-                if(index>=0) next[index]=next[index] with {Name=name};
+                if(index>=0 && !replace) next[index]=next[index] with {Name=name};
                 else
                 {
-                    if(next.Count>=64) throw new ArgumentException("You can save up to 64 profiles.");
+                    if(index<0 && next.Count>=64) throw new ArgumentException("You can save up to 64 profiles.");
                     var current=displays.Read();
                     if(!current.Valid || !displays.Visible()) throw new IOException();
+                    if(current.Screens.Any(s=>s.ScalePercent==null)) throw new ArgumentException("Choose a standard Windows display scale before saving.");
                     displays.Validate(current);
-                    var match=next.FirstOrDefault(p=>p.Layout.Matches(current));
+                    if(!current.Verified(displays.Read())) throw new ArgumentException("Wait for Windows to finish applying the layout and confirm each display scale.");
+                    var match=next.FirstOrDefault(p=>p.Name!=original && p.Layout.Matches(current) && current.Matches(p.Layout));
                     if(match!=null) throw new ArgumentException($"This layout is already saved as {match.Name}.");
-                    next.Add(new(name,current));
+                    if(index>=0) next[index]=new(name,current);
+                    else next.Add(new(name,current));
                 }
             }
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -130,7 +139,11 @@ sealed class DisplayProfiles
             if(target==null || !target.Valid || !authorized()) return false;
             var previous=displays.Read();
             if(!previous.Valid || !displays.Visible()) return false;
-            if(previous.Matches(target)) return true;
+            if(target.Verified(previous)) {
+                Thread.Sleep(350);
+                return authorized() && displays.Visible() && target.Verified(displays.Read());
+            }
+            if(previous.Screens.Any(s=>s.ScalePercent==null)) return false;
             displays.Validate(previous);
             using var guard=startGuard();
             if(!previous.Matches(displays.Read())) return false;
@@ -139,21 +152,10 @@ sealed class DisplayProfiles
             guard?.Arm();
             try
             {
-                apply();
-                for(int i=0;i<10;i++)
-                {
-                    if(guard?.Expired==true) break;
-                    try {
-                        if(displays.Visible() && target.Matches(displays.Read())) {
-                            Thread.Sleep(500);
-                            if(displays.Visible() && target.Matches(displays.Read()) && guard?.Expired!=true)
-                            {
-                                guard?.Disarm();
-                                return true;
-                            }
-                        }
-                    } catch { }
-                    Thread.Sleep(200);
+                if(!target.SameGeometry(previous)) apply();
+                if(Settle(displays,target,8000,()=>authorized() && guard?.Expired!=true)) {
+                    guard?.Disarm();
+                    return true;
                 }
             }
             catch { }
@@ -169,11 +171,46 @@ sealed class DisplayProfiles
         }
     }
 
+    // Re-query after topology and HDR transitions. Windows can report an
+    // intermediate layout, then change its DPI or refresh rate again.
+    static bool Settle(IDisplays displays,Layout target,int budget,Func<bool> allowed)
+    {
+        long start=Environment.TickCount64, stable=-1, nextSetting=0;
+        bool checkedSettings=false;
+        while(Environment.TickCount64-start<budget && allowed()) {
+            try {
+                var actual=displays.Read();
+                var now=Environment.TickCount64;
+                if(!checkedSettings && target.SameGeometry(actual) && allowed()) {
+                    checkedSettings=true;
+                    nextSetting=now+600;
+                    displays.ApplySettings(target);
+                }
+                else if(displays.Visible() && target.Verified(actual)) {
+                    if(stable<0) stable=now;
+                    if(now-stable>=650) return allowed();
+                } else {
+                    stable=-1;
+                    if(target.SameGeometry(actual) && now>=nextSetting && allowed()) {
+                        nextSetting=now+600;
+                        displays.ApplySettings(target);
+                    }
+                }
+            } catch {stable=-1;}
+            Thread.Sleep(150);
+        }
+        return false;
+    }
+
     internal static void Restore(IDisplays displays,Layout previous)
     {
         try {
-            displays.Validate(previous)();
-            if(displays.Visible() && previous.Matches(displays.Read())) return;
+            bool restoreGeometry=true;
+            try {restoreGeometry=!previous.SameGeometry(displays.Read()) || !displays.Visible();} catch {}
+            if(restoreGeometry) displays.Validate(previous)();
+            if(Settle(displays,previous,3200,()=>true)) return;
+            // A missing optional setting must not replace a visible, restored desktop.
+            if(displays.Visible() && previous.SameGeometry(displays.Read())) return;
         } catch {}
         try {displays.Recover();} catch {}
     }

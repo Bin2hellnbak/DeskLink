@@ -25,19 +25,24 @@ public partial class App
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker,"Saved display profiles");
         var actions=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
         var apply=new Button {Content="Apply"};
+        var overwrite=new Button {Content="Update"};
+        ToolTipService.SetToolTip(overwrite,"Replace this profile with the current Windows display settings");
+        var details=new TextBlock {FontSize=14,TextWrapping=TextWrapping.Wrap};
         var rename=new Button {Content="Rename"};
         var delete=new Button {Content="Delete"};
         actions.Children.Add(apply);
+        actions.Children.Add(overwrite);
         actions.Children.Add(rename);
         actions.Children.Add(delete);
         var copy=new Button {Content="Copy command"};
         ToolTipService.SetToolTip(copy,"Copy a command for this profile to use in Logitech G HUB");
         actions.Children.Add(copy);
         actions.Spacing=5;
-        foreach(var button in new[]{apply,rename,delete,copy}) button.Padding=new Thickness(9,6,9,6);
+        foreach(var button in new[]{apply,overwrite,rename,delete,copy}) button.Padding=new Thickness(9,6,9,6);
         panel.Children.Add(summary);
         panel.Children.Add(first);
         panel.Children.Add(picker);
+        panel.Children.Add(details);
         panel.Children.Add(actions);
         panel.Children.Add(feedback);
 
@@ -63,6 +68,9 @@ public partial class App
                 picker.ItemsSource=names;
                 picker.SelectedItem=old!=null && names.Contains(old) ? old : state.Current??names.FirstOrDefault();
             }
+            details.Text=profiles.Describe(picker.SelectedItem as string);
+            details.Visibility=details.Text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
+            overwrite.IsEnabled=state.Online && picker.SelectedItem!=null;
             copy.IsEnabled=rename.IsEnabled=delete.IsEnabled=picker.SelectedItem!=null;
             apply.IsEnabled=state.Online && picker.SelectedItem is string target && target!=state.Current;
         }
@@ -70,22 +78,22 @@ public partial class App
         refreshProfiles=Update;
         Update();
 
-        async Task Edit(string? original,bool remove)
+        async Task Edit(string? original,bool remove,bool replace=false)
         {
             var name=new TextBox {PlaceholderText="e.g. Desk or TV",Text=original??"",MaxLength=64};
             var dialog=new ContentDialog {
                 XamlRoot=panel.XamlRoot,
-                Title=remove ? "Delete display profile?" : original==null ? "Save current layout" : "Rename display profile",
-                Content=remove ? $"Remove “{original}” from DeskLink and Home Assistant? Your displays will stay as they are." : name,
-                PrimaryButtonText=remove ? "Delete" : "Save",CloseButtonText="Cancel",
-                DefaultButton=remove ? ContentDialogButton.Close : ContentDialogButton.Primary
+                Title=replace ? "Update display profile?" : remove ? "Delete display profile?" : original==null ? "Save current layout" : "Rename display profile",
+                Content=replace ? $"Replace “{original}” with the current layout, scale and supported HDR settings? The profile name will stay the same." : remove ? $"Remove “{original}” from DeskLink and Home Assistant? Your displays will stay as they are." : name,
+                PrimaryButtonText=replace ? "Update" : remove ? "Delete" : "Save",CloseButtonText="Cancel",
+                DefaultButton=remove || replace ? ContentDialogButton.Close : ContentDialogButton.Primary
             };
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
             string? requested=remove ? null : name.Text.Trim();
             section.IsEnabled=false;
             try
             {
-                await Task.Run(()=>profiles.Edit(original,requested));
+                await Task.Run(()=>profiles.Edit(original,requested,replace));
                 Update();
                 if(requested!=null) picker.SelectedItem=requested.Normalize();
                 Report(remove ? "Profile deleted." : "Profile saved.");
@@ -104,6 +112,7 @@ public partial class App
             } catch {Report("Clipboard unavailable.");}
         };
         save.Click+=async (_,_)=>await Edit(null,false);
+        overwrite.Click+=async (_,_)=>{if(picker.SelectedItem is string s) await Edit(s,false,true);};
         rename.Click+=async (_,_)=>{if(picker.SelectedItem is string s) await Edit(s,false);};
         delete.Click+=async (_,_)=>{if(picker.SelectedItem is string s) await Edit(s,true);};
         apply.Click+=async (_,_)=>{
@@ -112,7 +121,7 @@ public partial class App
             Report("Checking displays…");
             try {
                 bool ok=await Task.Run(()=>profiles.Switch(target,()=>true));
-                Report(ok ? "Profile applied." : "Could not apply this layout. Check the connected displays.");
+                Report(ok ? "Profile applied." : "Could not verify this profile. Check the displays, scale, refresh rate and HDR settings.");
             }
             finally {section.IsEnabled=true;}
         };
