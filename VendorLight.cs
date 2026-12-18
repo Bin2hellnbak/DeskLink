@@ -78,7 +78,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     {
         string message=driver switch {
             IReconnectableRgb=>"Waiting for iCUE · Check SDK access and Memory Mode",
-            AuraDriver=>"Waiting for ASUS Aura · Check Aura Sync and LightingService",
+            AuraDriver=>"Waiting for ASUS · Select Static, Single in Aura Sync",
             _=>"Waiting for Razer · Check Chroma Apps"
         };
         appliedRevision=null;
@@ -196,6 +196,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
             else
             {
                 var target=state.Apply(payload);
+                if(driver is AuraDriver && target==state && appliedRevision!=null) return 204;
                 if(target!=state) SaveOverride(target);
                 var sdk=driver as IReconnectableRgb;
                 int revision=sdk?.Revision ?? 0;

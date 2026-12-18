@@ -42,7 +42,7 @@ class Api:
                 "GET" if body is None else "POST", self.url + path,
                 ssl=self.pin, allow_redirects=False,
                 data=body if binary else None, json=None if binary else body,
-                headers={"Authorization": "Bearer " + self.token},
+                headers={"Authorization": "Bearer " + self.token, "X-DeskLink-Aura": "1"},
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as response:
                 if response.status == 401:
@@ -54,7 +54,7 @@ class Api:
                 if response.status == 409 and path == "icue":
                     raise HomeAssistantError("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
                 if response.status == 409 and path == "aura":
-                    raise HomeAssistantError("Check ASUS Aura Sync and LightingService. DeskLink will retry automatically.")
+                    raise HomeAssistantError("Select Static, Single in Armoury Crate Aura Sync and check LightingService. DeskLink will retry automatically.")
                 if response.status == 409 and path == "chroma":
                     raise HomeAssistantError("Check that Razer Chroma Apps is running and DeskLink is allowed, then retry")
                 if response.status == 204:

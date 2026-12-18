@@ -116,6 +116,13 @@ try {
     using var doc=JsonDocument.Parse(await client.GetStringAsync("state"));
     var state=doc.RootElement;
     Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
+    await api.EnableDynamic(false);
+    using(var hidden=JsonDocument.Parse(await client.GetStringAsync("state")))
+        Check(hidden.RootElement.GetProperty("light").ValueKind==JsonValueKind.Null);
+    using(var blocked=new StringContent("""{"state":"OFF"}""",System.Text.Encoding.UTF8,"application/json"))
+        Check((int)(await client.PostAsync("light",blocked)).StatusCode==404);
+    Check(Lighting.Read().Enabled);
+    await api.EnableDynamic(true);
     Check(state.GetProperty("memory").GetInt32()>0 && state.GetProperty("cpu").GetDouble()>=0);
     Media.Enabled=false;
     Check(await ShutdownRequest(confirmShutdown)==404);
@@ -314,8 +321,19 @@ Check(Field("RunLevel")!="HighestAvailable" && Field("Priority")=="5");
 Check(Field("ExecutionTimeLimit")=="PT0S");
 Console.WriteLine("Silent logon task XML and least privilege checks passed");
 
-Check(AuraDriver.DeviceMask(0x10000)==1 && AuraDriver.DeviceMask(0x20000)==2);
-Check(AuraDriver.DeviceMask(0)==0 && AuraDriver.DeviceMask(0x40000)==0);
+Check(AuraDriver.Hsl(0)==(0,0,0) && AuraDriver.Hsl(0xFFFFFF)==(0,0,1));
+Check(AuraDriver.Hsl(0xFFFF00)==(0.5,1,0.5));
+string[] kinds=["Mainboard_Master","VGA card","DRAM","AddressableStrip"];
+var inventory="<root><devicelist>"+string.Concat(kinds.Select(k=>$"<device><type>{k}</type><model>test</model></device>"))+"</devicelist></root>";
+var fixture="<root><header>AURA_3.0</header><app>AuraSync</app><viewport>"+
+    string.Concat(kinds.Select((k,i)=>$"<group key='StaticSingleEff{i}'><device><type>{k}</type><model>test</model></device></group>"))+
+    "</viewport><effectList>"+string.Concat(kinds.Select((_,i)=>$"<effect key='StaticSingleEff{i}'><initColor><hue>0</hue><saturation>0</saturation><lightness>0</lightness></initColor></effect>"))+
+    "</effectList></root>";
+var painted=AuraDriver.Paint(fixture,inventory,0xff00f2);
+Check(painted.Applied==3);
+Check(System.Xml.Linq.XElement.Parse(painted.Script).Descendants("hue").Select(h=>h.Value).SequenceEqual(["0.824837","0.824837","0","0"]));
+Check(AuraDriver.Paint(fixture,inventory.Replace("VGA card","Disconnected"),0).Applied==1);
+Console.WriteLine("ASUS static colour, board, GPU and excluded DRAM/strip checks passed");
 var mock=new FakeRgb();
 var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{});
 try {

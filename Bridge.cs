@@ -63,6 +63,22 @@ sealed class Bridge
 #endif
     readonly SemaphoreSlim gate=new(1);
     readonly Media media=new();
+    static readonly string WindowsOptOut=Path.Combine(Folder,"dynamic.disabled");
+    public bool DynamicEnabled {get;private set;}=!File.Exists(WindowsOptOut);
+    public async Task EnableDynamic(bool value)
+    {
+        await gate.WaitAsync();
+        try {
+            if(value) File.Delete(WindowsOptOut);
+            else {
+                Directory.CreateDirectory(Folder);
+                File.WriteAllText(WindowsOptOut,"1");
+            }
+            DynamicEnabled=value;
+            media.Signal();
+        }
+        finally {gate.Release();}
+    }
     public VendorLight Corsair {get;}
     public VendorLight Razer {get;}
     public VendorLight Aura {get;}
@@ -98,7 +114,7 @@ sealed class Bridge
     {
         long revision=media.Revision;
         Light? light=null;
-        try { light=Lighting.Read(); } catch { }
+        try { if(DynamicEnabled) light=Lighting.Read(); } catch { }
         JsonElement? player=null;
         if(Media.Enabled)
         {
@@ -199,7 +215,15 @@ sealed class Bridge
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
-                ctx.Response.StatusCode=await light.Command(body,()=>credential==token && !ctx.RequestAborted.IsCancellationRequested);
+                bool Authorized()=>credential==token && !ctx.RequestAborted.IsCancellationRequested;
+                int result=await light.Command(body,Authorized);
+                // Older PC RGB clients only send the Corsair and Chroma requests.
+                // Follow one source, and keep any direct Aura request idempotent.
+                if(result is 204 or 409 && Aura.Enabled && (light==Corsair || light==Razer && !Corsair.Enabled)
+                    && !ctx.Request.Headers.ContainsKey("X-DeskLink-Aura") && light.State!=Aura.State) {
+                    try {await Aura.Command(body,Authorized);} catch(IOException) {result=409;}
+                }
+                ctx.Response.StatusCode=result;
             }
             catch {ctx.Response.StatusCode=400;}
             return;
@@ -222,7 +246,7 @@ sealed class Bridge
             var req=ctx.Request;
             if(req.Method=="GET" && req.Path=="/v1/state")
                 await (await State()).ExecuteAsync(ctx);
-            else if(req.Method=="POST" && req.Path=="/v1/light" && req.HasJsonContentType())
+            else if(req.Method=="POST" && req.Path=="/v1/light" && DynamicEnabled && req.HasJsonContentType())
             {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);

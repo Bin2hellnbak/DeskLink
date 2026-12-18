@@ -115,6 +115,8 @@ public partial class App : Application
         foreach(var row in rgbRows) row.label.Text=row.light.Status;
         try
         {
+            swatch.Visibility=bridge.DynamicEnabled ? Visibility.Visible : Visibility.Collapsed;
+            if(!bridge.DynamicEnabled) {summary.Text="Off · Leave Windows settings unchanged";return;}
             var s=Lighting.Read();
             summary.Text=$"{(s.Enabled?"On":"Off")}  ·  {s.Level}%  ·  {(s.Accent?"Accent":$"#{s.R:X2}{s.G:X2}{s.B:X2}")}";
             swatch.Background=new SolidColorBrush(Color.FromArgb(255,(byte)s.R,(byte)s.G,(byte)s.B));
@@ -128,17 +130,29 @@ public partial class App : Application
         // Never reuse a control that an incomplete visual tree may still own.
         rgbRows.Clear();
         status=new TextBlock {Text=status.Text,TextWrapping=TextWrapping.Wrap,MaxLines=3};
-        summary=new TextBlock {FontSize=16};
+        summary=new TextBlock {FontSize=12,Opacity=.75,TextWrapping=TextWrapping.Wrap};
         swatch=new Border {Width=32,Height=32,CornerRadius=new(16)};
         var stack=new StackPanel {Spacing=14,Margin=new Thickness(24,16,24,20)};
         stack.Children.Add(new TextBlock {Text="DeskLink",Style=(Style)Resources["TitleTextBlockStyle"]});
-        var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12};
-        summary.VerticalAlignment=VerticalAlignment.Center;
+        var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
+        swatch.VerticalAlignment=VerticalAlignment.Center;
         row.Children.Add(swatch);
-        row.Children.Add(summary);
-        var settings=new Button {Content="Dynamic Lighting",HorizontalAlignment=HorizontalAlignment.Right};
-        settings.Click+=async (_,_)=>await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:personalization-lighting"));
-        var card=new Grid {Padding=new Thickness(14), CornerRadius=new(8),
+        var windowsLabels=new StackPanel();
+        var link=new HyperlinkButton {Content="Windows Dynamic Lighting",FontSize=16,Padding=new Thickness(0)};
+        link.Click+=async (_,_)=>await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:personalization-lighting"));
+        windowsLabels.Children.Add(link);
+        windowsLabels.Children.Add(summary);
+        row.Children.Add(windowsLabels);
+        var settings=new ToggleSwitch {IsOn=bridge.DynamicEnabled,HorizontalAlignment=HorizontalAlignment.Right};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settings,"Windows Dynamic Lighting");
+        settings.Toggled+=async (_,_)=>{
+            if(settings.IsOn==bridge.DynamicEnabled) return;
+            settings.IsEnabled=false;
+            try {await bridge.EnableDynamic(settings.IsOn);Refresh();}
+            catch {settings.IsOn=bridge.DynamicEnabled;status.Text="Could not save lighting settings.";}
+            finally {settings.IsEnabled=true;}
+        };
+        var card=new Grid {Padding=new Thickness(14,8,14,8), CornerRadius=new(8),
             Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"]};
         card.ColumnDefinitions.Add(new()); card.ColumnDefinitions.Add(new(){Width=GridLength.Auto}); Grid.SetColumn(settings,1); card.Children.Add(row);
         card.Children.Add(settings);
