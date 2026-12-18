@@ -16,9 +16,9 @@ public partial class App : Application
     readonly Bridge bridge=new();
     CancellationTokenSource? cancel;
     Task running = Task.CompletedTask;
-    readonly TextBlock status = new(){ TextWrapping=TextWrapping.Wrap, MaxLines=3 };
-    readonly TextBlock summary = new(){FontSize=16};
-    readonly Border swatch = new(){Width=32,Height=32,CornerRadius=new(16)};
+    TextBlock status = new(){ TextWrapping=TextWrapping.Wrap, MaxLines=3 };
+    TextBlock summary = null!;
+    Border swatch = null!;
     readonly DispatcherTimer timer = new(){Interval=TimeSpan.FromSeconds(2)};
 
     public App() => InitializeComponent();
@@ -32,7 +32,7 @@ public partial class App : Application
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
-        tray = new Tray(WindowNative.GetWindowHandle(window),Show,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed);
+        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed);
         bridge.Notice.Register(bridge.Countdown);
         cancel=new();
         var queue=window.DispatcherQueue;
@@ -43,7 +43,7 @@ public partial class App : Application
             if(bridge.Profiles.State.Options.Length!=0) await Task.Run(bridge.Profiles.Refresh);
             Refresh();
         };
-        if (!Environment.GetCommandLineArgs().Contains("--startup")) Show();
+        if (!Environment.GetCommandLineArgs().Contains("--startup")) RequestShow();
     }
 
     bool quitting;
@@ -58,6 +58,32 @@ public partial class App : Application
         cancel?.Cancel();
         await Task.WhenAny(running,Task.Delay(1500));
         Exit();
+    }
+
+    // WinUI initialization can pump another tray click before Content is set.
+    // Queue once and hold the guard through construction and activation.
+    bool opening;
+    void RequestShow()
+    {
+        if(quitting || opening) return;
+        opening=true;
+        try {
+            if(!window.DispatcherQueue.TryEnqueue(()=>{
+                try {if(!quitting) Show();}
+                catch(Exception ex) {ReportOpenFailure(ex);}
+                finally {opening=false;}
+            })) opening=false;
+        }
+        catch(Exception ex) {opening=false;ReportOpenFailure(ex);}
+    }
+
+    static void ReportOpenFailure(Exception ex)
+    {
+        try {
+            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskLink");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder,"window-error.log"),$"{DateTimeOffset.Now:u} {ex.GetType().Name} 0x{ex.HResult:X8} {ex.StackTrace}");
+        } catch { }
     }
 
     void Show()
@@ -94,6 +120,11 @@ public partial class App : Application
     Action? refreshShutdown;
     UIElement Panel()
     {
+        // Never reuse a control that an incomplete visual tree may still own.
+        rgbRows.Clear();
+        status=new TextBlock {Text=status.Text,TextWrapping=TextWrapping.Wrap,MaxLines=3};
+        summary=new TextBlock {FontSize=16};
+        swatch=new Border {Width=32,Height=32,CornerRadius=new(16)};
         var stack=new StackPanel {Spacing=14,Margin=new Thickness(24,16,24,20)};
         stack.Children.Add(new TextBlock {Text="DeskLink",Style=(Style)Resources["TitleTextBlockStyle"]});
         var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12};

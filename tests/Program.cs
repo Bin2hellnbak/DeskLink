@@ -374,6 +374,54 @@ try {
 } finally {await lamp.Enable(false);}
 Console.WriteLine("iCUE recovery, quick restart, device arrival, pending commands and release passed");
 
+var bootFlag=Path.Combine(Path.GetTempPath(),"DeskLinkBoot"+Guid.NewGuid().ToString("N"));
+var cold=new ReconnectingRgb();
+VendorLight Restart()=>new(bootFlag,cold,()=>{});
+var boot=Restart();
+try {
+    await boot.Enable(true);
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening); // Legacy enabled flag, no override.
+    Check(await boot.Command("""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""",()=>true)==204);
+    await boot.Close();
+    cold.Online=false;
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(cold.Listening && cold.Last==null && boot.State!.Controlled);
+    await boot.Tick();
+    cold.Online=true;
+    cold.Revision++;
+    await boot.Tick();
+    Check(cold.Last==0x320080);
+    await boot.Command("""{"state":"OFF"}""",()=>true);
+    await boot.Close();
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(cold.Last==0 && !boot.State!.Enabled && boot.State.Level==50);
+    await boot.Command("""{"state":"ON"}""",()=>true);
+    Check(cold.Last==0x320080);
+    await boot.Command("""{"release":true}""",()=>true);
+    await boot.Close();
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening && !boot.State!.Controlled);
+    File.WriteAllText(bootFlag,"broken JSON");
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening);
+    await boot.Command("""{"state":"ON"}""",()=>true);
+    await boot.Enable(false);
+    boot=Restart();
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening && !boot.Enabled);
+} finally {await boot.Enable(false);}
+Console.WriteLine("Cold boot before iCUE, off, release, corrupt state and disabled recovery passed");
+
 sealed class ReconnectingRgb : IReconnectableRgb
 {
     public bool Listening {get;private set;}

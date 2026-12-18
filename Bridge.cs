@@ -272,6 +272,7 @@ sealed class Bridge
         while(!stop.IsCancellationRequested)
         try
         {
+            await Corsair.Resume();
             using var cert=X509CertificateLoader.LoadPkcs12(Secret("identity.bin",Generate),null,X509KeyStorageFlags.UserKeySet);
             fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256);
             token=Token();

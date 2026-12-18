@@ -30,6 +30,39 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     int? appliedRevision;
     long retryAt;
 
+    // The enabled marker doubles as the per-user iCUE preference. A plain
+    // "1" from older versions means enabled but under vendor control.
+    static readonly JsonSerializerOptions SavedFields=new(){IgnoreReadOnlyProperties=true};
+    void SaveOverride(RgbState? target)
+    {
+        if(driver is not IReconnectableRgb) return;
+        string temp=flag+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            File.WriteAllText(temp,target==null ? "1" : JsonSerializer.Serialize(target,SavedFields));
+            File.Move(temp,flag,true);
+        }
+        finally {if(File.Exists(temp)) File.Delete(temp);}
+    }
+
+    public async Task Resume()
+    {
+        if(driver is not IReconnectableRgb || !enabled) return;
+        await gate.WaitAsync();
+        try {
+            if(!enabled || monitor!=null || new FileInfo(flag).Length is <=1 or >1024) return;
+            var saved=JsonSerializer.Deserialize<RgbState>(File.ReadAllBytes(flag));
+            if(saved is not {Controlled:true,Level:>=0 and <=100,R:>=0 and <=255,G:>=0 and <=255,B:>=0 and <=255})
+                return;
+            Track(saved,null);
+            Waiting();
+        }
+        catch(Exception ex) when(ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            error="Could not read saved colour · Set PC RGB to retry";
+        }
+        finally {gate.Release();}
+    }
+
     void Track(RgbState target,int? revision)
     {
         state=target;
@@ -59,7 +92,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
         }
         // The iCUE SDK reconnects itself. A new session can be fully online
         // between two ticks, and its device list can still be populating.
-        if(!sdk.Online) {Waiting();retryAt=0;return;}
+        // On cold startup we must start the SDK before it can signal Online.
+        if(sdk.Listening && !sdk.Online) {Waiting();retryAt=0;return;}
         int revision=sdk.Revision;
         if(appliedRevision==revision || Environment.TickCount64<retryAt) return;
         try {await sdk.Set(state.Color);}
@@ -145,10 +179,15 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
             if(!authorized()) return 403;
             if(!enabled) return 404;
             using var doc=JsonDocument.Parse(payload,new(){MaxDepth=4});
-            if(doc.RootElement.TryGetProperty("release",out var release) && release.GetBoolean()) await Release();
+            if(doc.RootElement.TryGetProperty("release",out var release) && release.GetBoolean())
+            {
+                SaveOverride(null);
+                await Release();
+            }
             else
             {
                 var target=state.Apply(payload);
+                if(target!=state) SaveOverride(target);
                 var sdk=driver as IReconnectableRgb;
                 int? revision=sdk?.Revision;
                 try {
@@ -156,7 +195,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
                     Track(target,revision);
                 }
                 catch {
-                    if(sdk?.Listening!=true) {await Failed();return 409;}
+                    if(sdk==null) {await Failed();return 409;}
                     // Keep the newest command, including OFF, through an outage.
                     Track(target,null);
                     Waiting();
