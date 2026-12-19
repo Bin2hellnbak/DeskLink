@@ -167,6 +167,7 @@ sealed class Bridge
     }
     volatile Sharing sharing;
     readonly PcSensors sensors=new();
+    readonly EntityCatalog catalog;
     public Sharing Shared=>sharing;
     public async Task Share(Func<Sharing,Sharing> change)
     {
@@ -241,6 +242,15 @@ sealed class Bridge
 #else
         sharing=Sharing.Load(Folder,Media.Enabled);
         Countdown=new(Folder,Notice.Show,Notice.Remove,Notice.Execute);
+#endif
+#if TESTING
+        bool sample=false;
+        catalog=new(new EntityCatalog.Control("demo_switch","Demo switch","toggle-switch",s=>s.HasSensor("idle_time"),
+            value=>{sample=value;return true;},()=>sample),
+            new EntityCatalog.Control("demo_action","Demo action","gesture-tap",s=>s.HasSensor("idle_time"),
+            _=>{sample=false;return true;}));
+#else
+        catalog=new();
 #endif
         Profiles=new(Folder,media.Signal);
         Custom=new(Folder,media.Signal);
@@ -339,9 +349,10 @@ sealed class Bridge
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
             shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep,@lock=share.Lock,
             sensors=PcSensors.List.ToDictionary(s=>s.Key,s=>share.HasSensor(s.Key)),
+            actions=catalog.Exposure(share,false),switches=catalog.Exposure(share,true),
             custom=Custom.Buttons
         };
-        return Results.Json(new {revision,exposure,sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
+        return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=catalog.States(share),sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
             icue=share.Rgb?Corsair.State:null,chroma=share.Rgb?Razer.State:null,aura=share.Rgb?Aura.State:null,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
             light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
@@ -493,6 +504,21 @@ sealed class Bridge
                 // then posts the new colours before releasing saved overrides.
                 if(req.Query["rgb"]!="pending") rgbReady.TrySetResult();
                 await (await State()).ExecuteAsync(ctx);
+            }
+            else if(req.Method=="GET" && req.Path=="/v1/entities")
+                await Results.Bytes(catalog.Json,"application/json").ExecuteAsync(ctx);
+            else if(req.Method=="POST" && (req.Path.StartsWithSegments("/v1/switches",out var entity)
+                || req.Path.StartsWithSegments("/v1/actions",out entity)))
+            {
+                bool toggle=req.Path.StartsWithSegments("/v1/switches");
+                if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
+                if(entity.Value is not {Length:>=2 and <=65} path) {ctx.Response.StatusCode=404;return;}
+                using var limit=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                limit.CancelAfter(3000);
+                using var payload=await JsonDocument.ParseAsync(req.Body,new(){MaxDepth=1},limit.Token);
+                limit.Token.ThrowIfCancellationRequested();
+                ctx.Response.StatusCode=credential!=token ? 403 : catalog.Invoke(sharing,toggle,path[1..],payload.RootElement);
+                if(ctx.Response.StatusCode==204) media.Signal();
             }
             else if(req.Method=="POST" && req.Path=="/v1/light" && sharing.Rgb && DynamicEnabled && req.HasJsonContentType())
             {

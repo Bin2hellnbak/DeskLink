@@ -12,7 +12,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 TURN_ON_EVENT = "desklink_turn_on_requested"
-PLATFORMS = ["sensor", "light", "media_player", "select", "button"]
+PLATFORMS = ["sensor", "light", "media_player", "select", "button", "switch"]
 
 
 class Offline(HomeAssistantError):
@@ -71,6 +71,8 @@ class Api:
                     raise StoredByPc("Select Static, Single in Armoury Crate Aura Sync and check LightingService. DeskLink will retry automatically.")
                 if response.status == 409 and path == "chroma":
                     raise StoredByPc("Check that Razer Chroma Apps is running and DeskLink is allowed, then retry")
+                if path == "entities" and (response.content_length or 0) > 262144:
+                    raise Offline("Oversized DeskLink catalog")
                 if response.status == 204:
                     return None
                 if response.status != 200:
@@ -101,21 +103,86 @@ class Coordinator(DataUpdateCoordinator):
         self.device = DeviceInfo(identifiers={("desklink", self.uid)}, name=entry.title,
                                  manufacturer="DeskLink", model="Windows PC")
 
-    def platform(self, entry, add, domain, *specs, group=None):
+    @staticmethod
+    def _catalog(value):
+        """Bound the optional descriptor format. Never interpret a supplied URL or path."""
+        if not isinstance(value, dict) or value.get("version") != 1:
+            return {}
+        result = {"version": 1}
+        for domain in ("sensor", "button", "switch"):
+            entries = value.get(domain, {})
+            if not isinstance(entries, dict) or len(entries) > 256:
+                return {}
+            accepted = result[domain] = {}
+            for key, item in entries.items():
+                if (not isinstance(key, str) or not key.isascii() or not key.isidentifier()
+                        or not key[0].isalpha() or key != key.lower() or len(key) > 64
+                        or key.startswith("custom_") or not isinstance(item, dict)):
+                    continue
+                name = item.get("name")
+                if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 100:
+                    continue
+                desc = {"name": name}
+                icon = item.get("icon")
+                if isinstance(icon, str) and len(icon) <= 64 and icon.isascii() and icon.replace("-", "").isalnum():
+                    desc["icon"] = icon
+                if domain == "sensor":
+                    unit = item.get("unit")
+                    if isinstance(unit, str) and 0 < len(unit) <= 24 and unit.isprintable():
+                        desc["unit"] = unit
+                    kind = item.get("deviceClass")
+                    if isinstance(kind, str) and kind.isascii() and kind.isidentifier() and len(kind) <= 40:
+                        desc["deviceClass"] = kind
+                    desc["measurement"] = item.get("measurement") is True
+                accepted[key] = desc
+        return result
+
+    async def _discover(self, tag):
+        if tag == self.catalog_tag:
+            return False
+        if tag is None:
+            # Older tray versions still use the original entity mappings.
+            self.catalog, self.catalog_tag = {}, None
+            return True
+        if not isinstance(tag, str) or len(tag) != 64 or any(c not in "0123456789abcdef" for c in tag):
+            return False
+        try:
+            definitions = self._catalog(await self.api.request("entities"))
+        except (Offline, ValueError):
+            return False
+        if not definitions:
+            return False
+        self.catalog, self.catalog_tag = definitions, tag
+        return True
+
+    def platform(self, entry, add, domain, *specs, group=None, discover=None):
         """Change entity membership only for explicit PC settings, never on loss of connectivity."""
         previous = {}
 
         def sync():
             additions = []
             switches = self.exposure.get(group, {}) if group else self.exposure
-            for factory, key, name in specs:
-                enabled = switches.get(key, group is None and domain != "button")
+            definitions = self.catalog.get(domain, {})
+            declared = {key: (factory, name) for factory, key, name in specs}
+            if discover is not None:
+                for key, desc in definitions.items():
+                    if domain == "sensor" and key in ("cpu", "memory", "uptime"):
+                        continue
+                    if key not in declared:
+                        declared[key] = (discover, desc["name"])
+            for key, (factory, name) in declared.items():
+                flags = switches
+                if domain == "button" and factory == discover:
+                    flags = self.exposure.get("actions", {})
+                enabled = flags.get(key, group is None and domain != "button") is True
+                if not enabled and not self.online:
+                    continue
                 if previous.get(key) == enabled:
                     continue
                 previous[key] = enabled
                 if enabled:
-                    additions.append(factory(self, key, name))
-                elif key in switches:
+                    additions.append(factory(self, key, definitions.get(key, {}).get("name", name)))
+                elif key in flags:
                     registry = er.async_get(self.hass)
                     entity_id = registry.async_get_entity_id(domain, "desklink", f"{self.uid}_{key}")
                     if entity_id and registry.async_get(entity_id).config_entry_id == entry.entry_id:
@@ -144,6 +211,8 @@ class Coordinator(DataUpdateCoordinator):
         saved = await self.preference.async_load() or {}
         self.media_enabled = saved.get("enabled", True)
         self.exposure = saved.get("exposure", {})
+        self.catalog = self._catalog(saved.get("catalog"))
+        self.catalog_tag = saved.get("catalog_tag") if self.catalog else None
         self.rgb_lock = asyncio.Lock()
         self.rgb = saved.get("rgb", {})
         self.pending = saved.get("pending")
@@ -151,6 +220,8 @@ class Coordinator(DataUpdateCoordinator):
 
     def _preferences(self):
         result = {"enabled": self.media_enabled}
+        if self.catalog:
+            result.update(catalog=self.catalog, catalog_tag=self.catalog_tag)
         if self.exposure:
             result["exposure"] = self.exposure
         if self.rgb:
@@ -230,7 +301,8 @@ class Coordinator(DataUpdateCoordinator):
         exposure = state.get("exposure", {})
         enabled = exposure.get("media", state.get("shutdown", state.get("media") is not None))
         rgb = {key: state[key] for key in ("icue", "chroma", "aura", "light") if state.get(key) is not None}
-        immediate = replay or enabled != self.media_enabled or rgb.keys() != self.rgb.keys() or exposure != self.exposure
+        discovered = await self._discover(state.get("catalog"))
+        immediate = discovered or replay or enabled != self.media_enabled or rgb.keys() != self.rgb.keys() or exposure != self.exposure
         self.exposure = exposure
         changed = rgb != self.rgb
         self.media_enabled, self.rgb = enabled, rgb
@@ -238,6 +310,10 @@ class Coordinator(DataUpdateCoordinator):
             await self.preference.async_save(self._preferences())
         elif changed:
             self.preference.async_delay_save(self._preferences, 5)
+        # Notify platform listeners even when the first catalog request failed
+        # and the state itself has not changed on a later successful retry.
+        if self.catalog_tag:
+            state = dict(state, loaded_catalog=self.catalog_tag)
         return state
 
 class DeskEntity(CoordinatorEntity):

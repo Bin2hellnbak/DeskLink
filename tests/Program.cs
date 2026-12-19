@@ -97,6 +97,8 @@ try {
     api.Custom.Save(null,"Local test","echo local_only_281",false);
     string commandId=api.Custom.Items.Single().Id;
     string customPath="commands/custom/"+commandId;
+    Check((int)(await client.GetAsync("entities")).StatusCode==401);
+    Check(await ShutdownRequest("""{"value":true}""","switches/demo_switch")==401);
     Check(await ShutdownRequest(confirmShutdown,customPath)==401);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
     Check(await ShutdownRequest(confirmShutdown,customPath)==404);
@@ -122,8 +124,35 @@ try {
         Check(!defaults.RootElement.GetProperty("sensors").EnumerateObject().Any());
         Check(!defaults.RootElement.GetProperty("exposure").GetProperty("sensors").GetProperty("accent_color").GetBoolean());
     }
+    var catalogBytes=await client.GetByteArrayAsync("entities");
+    using(var catalogDoc=JsonDocument.Parse(catalogBytes))
+    using(var legacyState=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        var descriptors=catalogDoc.RootElement;
+        var tag=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(catalogBytes)).ToLowerInvariant();
+        Check(legacyState.RootElement.GetProperty("catalog").GetString()==tag);
+        Check(descriptors.GetProperty("version").GetInt32()==1);
+        Check(descriptors.GetProperty("sensor").EnumerateObject().Count()==20);
+        Check(descriptors.GetProperty("sensor").GetProperty("memory_available").GetProperty("unit").GetString()=="GiB");
+        Check(descriptors.GetProperty("button").GetProperty("lock").GetProperty("name").GetString()=="Lock");
+        Check(descriptors.GetProperty("switch").GetProperty("demo_switch").GetProperty("name").GetString()=="Demo switch");
+        Check(!legacyState.RootElement.GetProperty("switches").EnumerateObject().Any());
+        Check(!descriptors.GetRawText().Contains("local_only_281"));
+    }
+    Check(await ShutdownRequest(confirmShutdown,"actions/demo_action")==404);
+    Check(await ShutdownRequest("""{"value":true}""","switches/demo_switch")==404);
     var enabledKeys=PcSensors.List.Select(x=>x.Key).ToArray();
     await api.Share(s=>s with {Sensors=enabledKeys});
+    Check(await ShutdownRequest(confirmShutdown,"actions/unknown")==404);
+    Check(await ShutdownRequest("""{"value":"yes"}""","switches/demo_switch")==400);
+    Check(await ShutdownRequest("""{"value":true,"line":"extra"}""","switches/demo_switch")==400);
+    Check(await ShutdownRequest("""{"value":true}""","switches/demo_switch")==204);
+    using(var values=JsonDocument.Parse(await client.GetStringAsync("state")))
+        Check(values.RootElement.GetProperty("switches").GetProperty("demo_switch").GetBoolean());
+    Check(await ShutdownRequest("""{"confirm":false}""","actions/demo_action")==400);
+    Check(await ShutdownRequest(confirmShutdown,"actions/demo_action")==204);
+    using(var values=JsonDocument.Parse(await client.GetStringAsync("state")))
+        Check(!values.RootElement.GetProperty("switches").GetProperty("demo_switch").GetBoolean());
+    Console.WriteLine("Authenticated catalog, legacy state, dynamic buttons, typed switches and authorization passed");
     using(var metrics=JsonDocument.Parse(await client.GetStringAsync("state"))) {
         var values=metrics.RootElement.GetProperty("sensors");
         Check(values.EnumerateObject().Count()==17);

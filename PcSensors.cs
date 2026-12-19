@@ -7,24 +7,26 @@ namespace DeskLink;
 
 sealed class PcSensors
 {
-    public static readonly (string Group,string Key,string Name,string Detail)[] List=[
-        ("Personalisation","accent_color","Windows accent colour","Hex colour used by Windows"),
-        ("Personalisation","windows_theme","Windows theme","Light or dark system interface"),
-        ("Personalisation","app_theme","App theme","Default light or dark mode for apps"),
-        ("Session","session_state","Session state","Locked or unlocked"),
-        ("Session","idle_time","Idle time","Seconds since keyboard or mouse input"),
-        ("Memory and storage","memory_used","Memory used","Physical RAM in use (GiB)"),
-        ("Memory and storage","memory_available","Memory available","Available physical RAM (GiB)"),
-        ("Memory and storage","disk_usage","System drive usage","Windows drive space used (%)"),
-        ("Memory and storage","disk_free","System drive free space","Free space on the Windows drive (GiB)"),
-        ("Network","download_rate","Download speed","Incoming Ethernet and Wi-Fi traffic (Mbit/s)"),
-        ("Network","upload_rate","Upload speed","Outgoing Ethernet and Wi-Fi traffic (Mbit/s)"),
-        ("Displays","display_count","Display count","Active Windows desktop monitors"),
-        ("Displays","display_resolution","Primary resolution","Width × height in pixels"),
-        ("Displays","refresh_rate","Primary refresh rate","Windows display frequency (Hz)"),
-        ("Power","power_source","Power source","AC power or battery"),
-        ("Power","battery_level","Battery level","Remaining charge on supported PCs (%)"),
-        ("Power","battery_status","Battery status","Charging, discharging or disconnected")
+    internal sealed record Sensor(string Group,string Key,string Name,string Detail,string Icon,
+        string? Unit=null,string? DeviceClass=null,bool Measurement=false);
+    public static readonly Sensor[] List=[
+        new("Personalisation","accent_color","Windows accent colour","Hex colour used by Windows","palette"),
+        new("Personalisation","windows_theme","Windows theme","Light or dark system interface","theme-light-dark"),
+        new("Personalisation","app_theme","App theme","Default light or dark mode for apps","application"),
+        new("Session","session_state","Session state","Locked or unlocked","lock"),
+        new("Session","idle_time","Idle time","Seconds since keyboard or mouse input","timer-outline","s","duration"),
+        new("Memory and storage","memory_used","Memory used","Physical RAM in use (GiB)","memory","GiB","data_size"),
+        new("Memory and storage","memory_available","Memory available","Available physical RAM (GiB)","memory","GiB","data_size"),
+        new("Memory and storage","disk_usage","System drive usage","Windows drive space used (%)","harddisk","%"),
+        new("Memory and storage","disk_free","System drive free space","Free space on the Windows drive (GiB)","harddisk","GiB","data_size"),
+        new("Network","download_rate","Download speed","Incoming Ethernet and Wi-Fi traffic (Mbit/s)","download-network","Mbit/s","data_rate"),
+        new("Network","upload_rate","Upload speed","Outgoing Ethernet and Wi-Fi traffic (Mbit/s)","upload-network","Mbit/s","data_rate"),
+        new("Displays","display_count","Display count","Active Windows desktop monitors","monitor-multiple",Measurement:true),
+        new("Displays","display_resolution","Primary resolution","Width × height in pixels","monitor"),
+        new("Displays","refresh_rate","Primary refresh rate","Windows display frequency (Hz)","monitor","Hz","frequency"),
+        new("Power","power_source","Power source","AC power or battery","power-plug"),
+        new("Power","battery_level","Battery level","Remaining charge on supported PCs (%)","battery","%","battery"),
+        new("Power","battery_status","Battery status","Charging, discharging or disconnected","battery-charging")
     ];
 
     [StructLayout(LayoutKind.Sequential)]
@@ -106,7 +108,8 @@ sealed class PcSensors
         DisplayMode display=new(){Size=220};
         PowerInfo power=default;
         bool powerRead=false,displayRead=false,networkRead=false;
-        foreach(var (_,key,_,_) in List) {
+        foreach(var sensor in List) {
+            var key=sensor.Key;
             if(!share.HasSensor(key)) continue;
             object? value=null;
             try {

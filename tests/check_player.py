@@ -333,5 +333,70 @@ assert sensor_entities[4]._attr_native_unit_of_measurement == "Mbit/s"
 coord.data = {}
 assert sensor_entities[3].value is None
 print("Old client compatibility and optional sensor mapping passed")
+
+# An app-only update advertises previously unknown keys. Exercise the same
+# coordinator/platform listeners used by the integration without a live PC.
+tag = "a" * 64
+catalog = {
+    "version": 1,
+    "sensor": {"cpu": {"name": "CPU usage"},
+               "demo_rate": {"name":"Sample rate", "icon":"speedometer", "unit":"Hz",
+                             "deviceClass":"frequency", "measurement":True}},
+    "switch": {"demo_switch":{"name":"Test switch"}},
+    "button": {"demo_action":{"name":"Test action", "icon":"gesture-tap"},
+               "../shutdown":{"name":"Invalid"}, "custom_bad":{"name":"Invalid"}},
+}
+coord.api.request = AsyncMock(return_value=catalog)
+assert asyncio.run(coord._discover(tag))
+assert not asyncio.run(coord._discover(tag))
+coord.api.request.assert_awaited_once_with("entities")
+assert list(coord.catalog["button"]) == ["demo_action"]
+coord.exposure["sensors"]["demo_rate"] = True
+coord.exposure.update(actions={"demo_action":True}, switches={"demo_switch":True})
+coord.data = {"sensors":{"demo_rate":0}, "switches":{"demo_switch":False}}
+sensor_sync = listeners[-1]
+sensor_sync()
+listeners[0]()
+assert len(sensor_entities)==6 and sensor_entities[-1].key=="demo_rate"
+assert sensor_entities[-1].native_value==0 and sensor_entities[-1]._attr_device_class=="frequency"
+assert buttons[-1].key=="demo_action"
+asyncio.run(buttons[-1].async_press())
+coord.api.request.assert_awaited_with("actions/demo_action", {"confirm": True})
+source = (folder / "switch.py").read_text(encoding="utf-8-sig")
+switch_env = dict(DeskEntity=ButtonBase, SwitchEntity=object, HomeAssistantError=RuntimeError)
+exec(source[source.index("async def async_setup_entry"):], switch_env)
+toggles=[]
+asyncio.run(switch_env["async_setup_entry"](None, entry, toggles.extend))
+assert len(toggles)==1 and toggles[0].is_on is False
+toggles[0].send=AsyncMock()
+asyncio.run(toggles[0].async_turn_on())
+toggles[0].send.assert_awaited_once_with("switches/demo_switch", {"value":True})
+asyncio.run(toggles[0].async_turn_off())
+toggles[0].send.assert_awaited_with("switches/demo_switch", {"value":False})
+cached=coord._preferences()
+coord.preference.async_load=AsyncMock(return_value=cached)
+asyncio.run(coord._async_setup())
+reg.async_remove.reset_mock()
+for listener in listeners:
+    listener()
+assert coord.catalog_tag==tag and toggles[0].is_on is None and buttons[-1].value is None
+reg.async_remove.assert_not_called()
+try:
+    asyncio.run(toggles[0].async_turn_on())
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("Offline switch command accepted")
+coord.online=True
+coord.api.request=AsyncMock(side_effect=Unreachable())
+assert not asyncio.run(coord._discover("b"*64))
+assert coord.catalog_tag==tag and coord.catalog["switch"]
+coord.api.request=AsyncMock(return_value={"version":99})
+assert not asyncio.run(coord._discover("c"*64))
+assert coord.catalog_tag==tag
+assert asyncio.run(coord._discover(None))
+assert not coord.catalog and toggles[0].is_on is None
+assert len(sensor_entities)==6 and len(toggles)==1
+print("App-only sensor, switch and button discovery, caching, invalid metadata, offline and downgrade passed")
 print("Independent power buttons, revocation and entity changes passed")
 print("Primary entity, session selection, audio, announcements and live updates passed")

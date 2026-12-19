@@ -106,7 +106,11 @@ Standard uses the Windows startup list. High priority uses a task at your own in
 
 ## Updating the app and integration
 
-Update both the Windows app and the Home Assistant integration. Download the latest DeskLink version in HACS (or redownload main), then restart Home Assistant. Existing pairings are preserved.
+For automatic entity discovery, install 2.22 or later on Windows and update DeskLink once in HACS. Restart Home Assistant after updating the integration. Either side can be updated first. Keep the existing config entry and pairing.
+
+The PC advertises a catalogue ID with normal state updates. When it changes, Home Assistant retrieves the new definitions over the paired connection and caches them for offline startup. Future sensors, command buttons and on/off switches using this format can arrive with a Windows app update alone. Only entities enabled on the PC are shared. Custom commands continue to use their existing local IDs. Specialised changes to media, lighting, selects or the protocol itself can still require a HACS update.
+
+For contributors, add a sensor to `PcSensors.List` with its local reader. Register simple controls in `EntityCatalog` with a stable key, a local permission check and a handler. Adding a boolean reader declares a switch. The integration only uses fixed authenticated routes and strictly typed payloads. Descriptors cannot supply executable text or URLs. Keep the key, unit and domain stable to preserve automations and statistics.
 
 ## Entities
 
@@ -157,7 +161,7 @@ At startup DeskLink waits up to 20 seconds for Home Assistant before restoring l
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/commands/{shutdown,restart,sleep,lock}, /v1/commands/custom/{id}, /v1/audio/output, /v1/display/profile, /v1/light, /v1/icue, /v1/chroma, /v1/aura or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/entities, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/actions/{key}, /v1/switches/{key}, /v1/commands/{shutdown,restart,sleep,lock}, /v1/commands/custom/{id}, /v1/audio/output, /v1/display/profile, /v1/light, /v1/icue, /v1/chroma, /v1/aura or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1

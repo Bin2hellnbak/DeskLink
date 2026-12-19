@@ -29,17 +29,24 @@ async def async_setup_entry(hass, entry, async_add_entities):
                                 (Metric, "memory", "Memory usage"), (Metric, "uptime", "Uptime"))
     entry.runtime_data.platform(entry, async_add_entities, "sensor",
                                 *((PcMetric, key, spec[0]) for key, spec in EXTRA.items()),
-                                group="sensors")
+                                group="sensors", discover=PcMetric)
 
 
 class PcMetric(DeskEntity, SensorEntity):
     def __init__(self, coordinator, key, name):
         super().__init__(coordinator, key, name)
-        _, icon, unit, device_class = EXTRA[key]
+        descriptor = coordinator.catalog.get("sensor", {}).get(key)
+        if descriptor:
+            icon = descriptor.get("icon", "gauge")
+            unit = descriptor.get("unit")
+            kind = descriptor.get("deviceClass", "").upper()
+            device_class = getattr(SensorDeviceClass, kind, None) if kind and not kind.startswith("_") else None
+        else:
+            _, icon, unit, device_class = EXTRA[key]
         self._attr_icon = f"mdi:{icon}"
         self._attr_device_class = device_class
         self._attr_native_unit_of_measurement = unit
-        if unit or key == "display_count":
+        if (descriptor.get("measurement") if descriptor else unit or key == "display_count"):
             self._attr_state_class = SensorStateClass.MEASUREMENT
 
     @property

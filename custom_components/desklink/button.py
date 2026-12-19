@@ -11,7 +11,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
                                 (PowerButton, "shutdown", "Shutdown"),
                                 (PowerButton, "restart", "Restart"),
                                 (PowerButton, "sleep", "Sleep"),
-                                (PowerButton, "lock", "Lock"))
+                                (PowerButton, "lock", "Lock"), discover=DiscoveredButton)
 
     coordinator = entry.runtime_data
     known = {}
@@ -24,7 +24,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         if not isinstance(current, dict) or (initialized and known == current):
             return
         registry = er.async_get(hass)
-        if not initialized:
+        if not initialized and coordinator.online:
             # Include buttons removed on the PC while HA was stopped.
             for record in er.async_entries_for_config_entry(registry, entry.entry_id):
                 if (record.platform == "desklink" and record.entity_id.startswith("button.")
@@ -72,6 +72,25 @@ class PowerButton(DeskEntity, ButtonEntity):
         if not self.available or not self.value:
             raise HomeAssistantError("PC is offline or the command is disabled")
         await self.coordinator.api.request(f"commands/{self.key}", {"confirm": True})
+
+
+class DiscoveredButton(DeskEntity, ButtonEntity):
+    @property
+    def icon(self):
+        return "mdi:" + self.coordinator.catalog.get("button", {}).get(self.key, {}).get("icon", "gesture-tap")
+
+    @property
+    def value(self):
+        c = self.coordinator
+        if (c.online and self.key in c.catalog.get("button", {})
+                and c.exposure.get("actions", {}).get(self.key) is True):
+            return True
+        return None
+
+    async def async_press(self):
+        if not self.available or not self.value:
+            raise HomeAssistantError("PC is offline or the command is disabled")
+        await self.coordinator.api.request(f"actions/{self.key}", {"confirm": True})
 
 
 class CustomButton(DeskEntity, ButtonEntity):

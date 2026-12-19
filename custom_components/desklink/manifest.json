@@ -8,6 +8,6 @@
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Bin2hellnbak/DeskLink/issues",
-  "version": "2.21.0",
+  "version": "2.22.0",
   "zeroconf": ["_desklink._tcp.local."]
 }
