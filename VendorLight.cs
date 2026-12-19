@@ -39,12 +39,18 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     // The enabled marker doubles as the per-user RGB preference. A plain
     // "1" from older versions means enabled but under vendor control.
     static readonly JsonSerializerOptions SavedFields=new(){IgnoreReadOnlyProperties=true};
-    void SaveOverride(RgbState? target)
+    async Task SaveOverride(RgbState? target)
     {
         string temp=flag+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             File.WriteAllText(temp,target==null ? "1" : JsonSerializer.Serialize(target,SavedFields));
-            File.Move(temp,flag,true);
+            // A just-created opt-in file can still be open briefly in Windows.
+            for(int attempt=0;;attempt++) {
+                try {File.Move(temp,flag,true);break;}
+                catch(Exception ex) when(attempt<3 && (ex is IOException or UnauthorizedAccessException) && File.Exists(flag)) {
+                    await Task.Delay(25<<attempt);
+                }
+            }
         }
         finally {if(File.Exists(temp)) File.Delete(temp);}
     }
@@ -191,6 +197,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     public RgbState? State=>enabled ? state : null;
     public string Status=>!enabled ? "Off · Leave lighting to other apps" :
         error ?? (driver is AuraDriver aura && state.Controlled ? aura.Status+" · " : "") + (!state.Controlled ? "Ready · Waiting for Home Assistant" :
+        state.Animated && driver is Chroma {DirectWave:true} ? $"O11D · Rainbow wave · {state.Level}%" :
         state.Animated ? $"Rainbow {state.Effect} · {state.Level}%" :
         state.Enabled ? $"Solid · #{state.R:X2}{state.G:X2}{state.B:X2} · {state.Level}%" : "LEDs off · Controlled by DeskLink");
 
@@ -249,14 +256,14 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             using var doc=JsonDocument.Parse(payload,new(){MaxDepth=4});
             if(doc.RootElement.TryGetProperty("release",out var release) && release.GetBoolean())
             {
-                SaveOverride(null);
+                await SaveOverride(null);
                 await Release();
             }
             else
             {
                 var target=state.Apply(payload);
                 if(driver is AuraDriver && target==state && appliedRevision!=null) return 204;
-                if(target!=state) SaveOverride(target);
+                if(target!=state) await SaveOverride(target);
                 var sdk=driver as IReconnectableRgb;
                 int revision=sdk?.Revision ?? 0;
                 try {

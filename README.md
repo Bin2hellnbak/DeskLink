@@ -111,7 +111,11 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 Select **Rainbow cycle** for one shared colour that shifts through the spectrum every 18 seconds. **Rainbow wave** moves a gradient across each device in six seconds. Brightness and power preserve the effect. Pick a colour or **Solid** to stop it. Effects run locally on the PC and resume after reconnects. Update the Windows app and HACS integration together.
 
-iCUE uses the reported LED positions, Chroma uses its device grids and direct Aura follows each device
+iCUE uses the reported LED positions, Chroma uses its device grids and direct Aura follows the SDK LED order. Single-zone devices cannot show a spatial gradient. For ASUS wave support upgrade the optional DeskLink Aura service too. The older direct service shows a uniform cycle. Static Aura fallback holds one colour. Windows Dynamic Lighting settings are not animated.
+
+When the **Lian Li O11 Dynamic Razer Edition** (1532:0F13) is the only Razer HID device, Rainbow wave addresses all 64 LEDs directly. The wave travels down the 24 front LEDs and continues from front to back along both 20-LED underside strips. DeskLink scales each pixel to your chosen brightness. This sends temporary colour frames only and does not save a Synapse profile. The tray shows **O11D** during direct animation. Other configurations use the Chroma grid. The layout follows the [O11D physical LED map](https://gitlab.com/signalrgb/signal-plugins/-/blob/master/Plugins/Razer/Razer_LianLi_Case.js).
+
+### Startup and offline colours
 
 Update both the Windows app and the HACS integration, restart Home Assistant and connect once with PC RGB enabled. While the PC is unreachable, PC RGB shows off until you set a new preference. Changes to colour, brightness and power are saved in Home Assistant across restarts. The latest request is sent to enabled lighting targets on reconnect. This does not wake the PC. A pairing or certificate error still requires attention.
 

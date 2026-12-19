@@ -498,6 +498,19 @@ Console.WriteLine("Cold boot before iCUE, off, release, corrupt state and disabl
 Check(Rainbow.Color(0,100)==255 && Rainbow.Color(512,100)==0xff00 && Rainbow.Color(1024,100)==0xff0000);
 Check(Rainbow.Color(-1,50)==Rainbow.Color(1535,50) && Rainbow.Color(0,50)==128);
 Check(Icue.StripOffsets([60,40,20,160,180,200]).SequenceEqual([1024,512,0,0,512,1024]));
+for(int row=0;row<4;row++) {
+    var report=O11Wave.Report(row,0,50);
+    Check(report.Length==91 && report[8]==3 && report[11]==row && report[13]==15);
+    if(row==0) Check(report[29]==128 && report[30]==0 && report[31]==0);
+    Check(report.Skip(3).Take(87).Aggregate(0,(a,b)=>a^b)==0);
+    Check(Enumerable.Range(0,16).Select(i=>BitConverter.ToString(report,14+i*3,3)).Distinct().Count()==11);
+}
+var paths=Enumerable.Range(0,4).SelectMany(r=>Enumerable.Range(0,16).Select(c=>O11Wave.Distance(r,c))).ToArray();
+for(int pixel=0;pixel<44;pixel++) Check(paths.Count(v=>v==pixel)==(pixel<24 ? 1 : 2));
+Check(O11Wave.Distance(0,5)==0 && O11Wave.Distance(3,0)==23);
+Check(O11Wave.Distance(3,6)==24 && O11Wave.Distance(3,11)==24);
+Check(O11Wave.Distance(0,10)==43 && O11Wave.Distance(0,15)==43);
+Check(O11Wave.Report(4,0,100)[11]==8);
 var keys=(int[][])Chroma.Grid("keyboard",0,100);
 Check(keys.Length==6 && keys[0].Length==22 && keys[0].Distinct().Count()==22 && keys[0].SequenceEqual(keys[5]));
 using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {
@@ -506,7 +519,7 @@ using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {
 }
 var animDriver=new ReconnectingRgb();
 int notifications=0;
-var anim=new VendorLight(bootFlag,animDriver,()=>notifications++);
+var anim=new VendorLight(bootFlag+"-animation",animDriver,()=>notifications++);
 try {
     await anim.Enable(true);
     await anim.Command("""{"state":"ON","effect":"cycle"}""",()=>true);

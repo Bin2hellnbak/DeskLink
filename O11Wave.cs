@@ -1,0 +1,148 @@
+using System.Diagnostics;
+using Windows.Devices.Enumeration;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+namespace DeskLink;
+
+// Lian Li O11 Dynamic Razer Edition. Only the MI_02 interface with
+// 91-byte feature reports accepts this volatile 4 x 16 RGB layout.
+sealed class O11Wave(SafeFileHandle file):IDisposable
+{
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string path,uint access,uint share,nint sa,uint creation,uint attrs,nint template);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(SafeFileHandle handle,out nint data);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(nint data,[Out]ushort[] caps);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(nint data);
+    [DllImport("hid.dll",SetLastError=true)] static extern bool HidD_SetFeature(SafeFileHandle handle,byte[] report,int length);
+
+    [DllImport("hid.dll")] static extern bool HidD_GetFeature(SafeFileHandle handle,[Out]byte[] report,int length);
+    [DllImport("kernel32.dll")] static extern SafeWaitHandle CreateWaitableTimerExW(nint attributes,nint name,uint flags,uint access);
+    [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(SafeWaitHandle timer,ref long due,int period,nint callback,nint arg,bool resume);
+
+    public static async Task<O11Wave?> Open()
+    {
+        var hids=await DeviceInformation.FindAllAsync("System.Devices.InterfaceClassGuid:=\"{4D1E55B2-F16F-11CF-88CB-001111000030}\"");
+        // Do not displace other Chroma devices in a multi-device setup.
+        if(hids.Any(h=>h.Id.StartsWith(@"\\?\HID#VID_1532&",StringComparison.OrdinalIgnoreCase)
+            && !h.Id.Contains("&PID_0F13&",StringComparison.OrdinalIgnoreCase))) return null;
+        var id=hids.FirstOrDefault(h=>h.Id.StartsWith(@"\\?\HID#VID_1532&PID_0F13&MI_02#",StringComparison.OrdinalIgnoreCase))?.Id;
+        if(id==null) return null;
+        var handle=CreateFile(id,0,3,0,3,0,0);
+        if(!handle.IsInvalid && HidD_GetPreparsedData(handle,out var pp)) {
+            try {
+                var caps=new ushort[64];
+                if(HidP_GetCaps(pp,caps)>=0 && caps[0]==2 && caps[1]==1 && caps[4]==91) return new(handle);
+            } finally {HidD_FreePreparsedData(pp);}
+        }
+        handle.Dispose();
+        return null;
+    }
+
+    // The four packets are interleaved. Each contains six front pixels
+    // and five per lower strip, spaced four positions apart. Both lower
+    // strips continue from the last front pixel at the same phase.
+    internal static int Distance(int row,int col)
+    {
+        if(col<6) return (5-col)*4+row;
+        return 24+((col-6)%5)*4+(3-row);
+    }
+
+    internal static byte[] Report(int row,int phase,int level)
+    {
+        if(row is <0 or >4 || phase is <0 or >=Rainbow.Turn || level is <0 or >100)
+            throw new ArgumentOutOfRangeException();
+        var b=new byte[91];
+        // Report ID zero, transaction 0x1F, extended lighting class.
+        // Row 4 is the apply command. Both storage fields stay zero.
+        b[2]=31;
+        b[7]=15;
+        if(row==4) {
+            b[6]=12; b[8]=2; b[11]=8;
+        } else {
+            b[6]=53; b[8]=3; b[11]=(byte)row; b[13]=15;
+            for(int col=0;col<16;col++) {
+                int rgb=Rainbow.Color(phase-Distance(row,col)*Rainbow.Turn/44,level);
+                int n=14+3*col;
+                b[n]=(byte)rgb; b[n+1]=(byte)(rgb>>8); b[n+2]=(byte)(rgb>>16);
+            }
+        }
+        for(int i=3;i<89;i++) b[89]^=b[i];
+        return b;
+    }
+    volatile int brightness;
+    volatile bool stopping,failed;
+    Thread? worker;
+
+    public bool Play(int level)
+    {
+        brightness=level;
+        if(worker==null) {
+            worker=new Thread(Render){IsBackground=true,Name="DeskLink O11D"};
+            worker.Start();
+        }
+        return !failed;
+    }
+
+    // Use a private timer only during wave playback. Do not change the
+    // system timer resolution or busy-wait on the shared lighting clock.
+    void Render()
+    {
+        try {
+            using var timer=new EventWaitHandle(false,EventResetMode.AutoReset);
+            timer.SafeWaitHandle=CreateWaitableTimerExW(0,0,2,0x100002);
+            void Wait(long microseconds)
+            {
+                long due=-10*microseconds;
+                if(!SetWaitableTimer(timer.SafeWaitHandle,ref due,0,0,0,false) || !timer.WaitOne(100))
+                    throw new IOException();
+            }
+            var reply=new byte[91];
+            var clock=Stopwatch.StartNew();
+            long origin=Environment.TickCount64%6000*1000;
+            long next=0;
+            int failures=0;
+            bool active=false;
+            while(!stopping) {
+                long now=clock.Elapsed.Ticks/10;
+                int phase=(int)((origin+now)%6000000*Rainbow.Turn/6000000);
+                int level=brightness;
+                bool complete=true;
+                // Stay in custom mode between frames. Re-selecting it for
+                // every frame can interrupt the case's visible output.
+                for(int row=0;row<(active ? 4 : 5);row++) {
+                    if(stopping) return;
+                    var report=Report(row,phase,level);
+                    bool accepted=false;
+                    for(int attempt=0;attempt<4;attempt++) {
+                        if(!HidD_SetFeature(file,report,91)) throw new IOException();
+                        Wait(1600);
+                        reply[0]=0;
+                        if(HidD_GetFeature(file,reply,91) && reply[1]==2 && reply[7]==15 &&
+                            reply[8]==report[8] && reply[11]==report[11]) {
+                            accepted=true;
+                            break;
+                        }
+                    }
+                    if(!accepted) {complete=false;break;}
+                }
+                if(complete) active=true;
+                failures=complete ? 0 : failures+1;
+                if(failures>=5) throw new IOException();
+                // Skip missed deadlines instead of bursting queued frames.
+                next+=16667;
+                long remaining=next-clock.Elapsed.Ticks/10;
+                if(remaining>0) Wait(remaining);
+                else next=clock.Elapsed.Ticks/10;
+            }
+        }
+        catch {failed=true;}
+        finally {file.Dispose();}
+    }
+
+    public void Dispose()
+    {
+        stopping=true;
+        if(worker==null) file.Dispose();
+        else worker.Join(250);
+    }
+}

@@ -21,6 +21,15 @@ sealed class Chroma : IRgbDriver
         UseProxy=false,AllowAutoRedirect=false,UseCookies=false
     }) {Timeout=TimeSpan.FromSeconds(2),MaxResponseContentBufferSize=16384};
     string? session;
+    O11Wave? chassis;
+    long nextProbe;
+    internal bool DirectWave=>chassis!=null;
+
+    void CloseCase()
+    {
+        chassis?.Dispose();
+        chassis=null;
+    }
 
     internal static string Validate(string? address)
     {
@@ -49,7 +58,7 @@ sealed class Chroma : IRgbDriver
         return rows==1 ? grid[0] : grid;
     }
 
-    async Task PaintAll(int color,int phase,int level,bool wave)
+    async Task Register()
     {
         if(session==null)
         {
@@ -61,6 +70,31 @@ sealed class Chroma : IRgbDriver
             var info=await registration.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
             session=Validate(info.GetProperty("uri").GetString());
         }
+    }
+
+    async Task PaintAll(int color,int phase,int level,bool wave)
+    {
+        if(wave) {
+            if(chassis==null && Environment.TickCount64>=nextProbe) {
+                nextProbe=Environment.TickCount64+30000;
+                try {chassis=await O11Wave.Open();} catch { /* Chroma fallback */ }
+            }
+            if(chassis!=null) {
+                // The REST session can keep resending a previous effect and
+                // interleave its own rows with the USB renderer.
+                if(session!=null) {
+                    await EndSession();
+                    await Task.Delay(150);
+                }
+                if(chassis.Play(level)) return;
+                CloseCase();
+                nextProbe=Environment.TickCount64+30000;
+            }
+        } else if(chassis!=null) {
+            CloseCase();
+            nextProbe=0;
+        }
+        if(session==null) await Register();
         async Task<bool> Paint(string device)
         {
             string effect=wave ? (device=="mouse" ? "CHROMA_CUSTOM2" : "CHROMA_CUSTOM") : "CHROMA_STATIC";
@@ -75,12 +109,23 @@ sealed class Chroma : IRgbDriver
 
     public async Task Check()
     {
+        if(chassis!=null) return;
         using var reply=await Client.PutAsync(session+"/heartbeat",null);
         var result=await reply.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         if(!result.TryGetProperty("tick",out _)) throw new IOException();
     }
 
     public async Task Release()
+    {
+        bool direct=DirectWave;
+        CloseCase();
+        nextProbe=0;
+        // Return ownership through Chroma so Synapse can restore its profile.
+        if(direct && session==null) await Register();
+        await EndSession();
+    }
+
+    async Task EndSession()
     {
         string? url=session;
         session=null;
