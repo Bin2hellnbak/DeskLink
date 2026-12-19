@@ -37,7 +37,7 @@ public partial class App : Application
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
-        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed,bridge.PowerChanged);
+        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed,bridge.PowerChanged,bridge.SessionChanged);
         bridge.Notice.Register(bridge.Countdown);
         cancel=new();
         var queue=window.DispatcherQueue;
@@ -262,7 +262,7 @@ public partial class App : Application
             value=>bridge.Share(s=>s with {Shutdown=value}));
         Option(commands,"Restart",null,()=>bridge.Shared.Restart,value=>bridge.Share(s=>s with {Restart=value}));
         Option(commands,"Sleep",null,()=>bridge.Shared.Sleep,value=>bridge.Share(s=>s with {Sleep=value}));
-        Option(commands,"Lock","Locks Windows immediately. Your apps stay open.",()=>bridge.Shared.Lock,
+        Option(commands,"Lock","Fades RGB and locks Windows without a countdown.",()=>bridge.Shared.Lock,
             value=>bridge.Share(s=>s with {Lock=value}));
         var lighting=new StackPanel {Spacing=5};
         var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};

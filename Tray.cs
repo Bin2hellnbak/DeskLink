@@ -56,9 +56,13 @@ sealed class Tray : IDisposable
     static readonly uint stop=RegisterWindowMessage("DeskLink.Quit.5DBD4299");
     static readonly uint restart=RegisterWindowMessage("TaskbarCreated");
     public static void Wake()=>PostMessage(0xffff,restore,0,0);
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(nint window,uint flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(nint window);
+    readonly Microsoft.UI.Dispatching.DispatcherQueueTimer retry;
+    bool registered;
     readonly Proc proc;
     IconData info;
-    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged)
+    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged,Action<bool> sessionChanged)
     {
         int size=(int)(GetDpiForWindow(hwnd)/6);
         info=new(){size=Marshal.SizeOf<IconData>(),handle=hwnd,id=1,flags=7,callback=0x8051,
@@ -68,6 +72,9 @@ sealed class Tray : IDisposable
             if (m is 0x007e or 0x0219 or 0x001a) displayChanged(); // Display, device or settings change.
             // WM_POWERBROADCAST: suspend, automatic resume and interactive resume.
             if(m==0x0218 && w is 4 or 18 or 7 or 6) powerChanged(w==4);
+            // WM_WTSSESSION_CHANGE, only for the session owning this window.
+            if(m==0x02B1 && w is 7 or 8 && l==WindowsSession.Id)
+                sessionChanged(w==7);
             if (m==restart) Shell_NotifyIcon(0,ref info);
             if (m==restore || (m==info.callback && (l==0x202 || l==0x400))) show();
             if (m==info.callback && l==0x205)
@@ -82,10 +89,25 @@ sealed class Tray : IDisposable
             return DefSubclassProc(h,m,w,l);
         };
         if (!SetWindowSubclass(hwnd,proc,1,0)) throw new InvalidOperationException("Tray initialization failed");
+        // Remote Desktop Services can be starting during early sign-in.
+        retry=Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
+        retry.Interval=TimeSpan.FromSeconds(2);
+        void Subscribe()
+        {
+            registered=registered || WTSRegisterSessionNotification(hwnd,0);
+            var locked=WindowsSession.Locked();
+            if(locked.HasValue) sessionChanged(locked.Value);
+            if(registered && locked.HasValue) retry.Stop();
+            else retry.Start();
+        }
+        retry.Tick+=(_,_)=>Subscribe();
+        Subscribe();
         Shell_NotifyIcon(0,ref info);
     }
     public void Dispose()
     {
+        retry.Stop();
+        if(registered) WTSUnRegisterSessionNotification(info.handle);
         RemoveWindowSubclass(info.handle,proc,1);
         Shell_NotifyIcon(2,ref info);
         DestroyIcon(info.icon);

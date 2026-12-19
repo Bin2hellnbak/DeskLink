@@ -43,6 +43,80 @@ sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bo
     }
 }
 
+static class WindowsSession
+{
+    public static readonly int Id=System.Diagnostics.Process.GetCurrentProcess().SessionId;
+    [DllImport("wtsapi32.dll",ExactSpelling=true)]
+    static extern bool WTSQuerySessionInformationW(nint server,int session,int type,out nint data,out int size);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(nint data);
+
+    // WTSInfoEx level 1. The union following Level has 8-byte alignment.
+    [StructLayout(LayoutKind.Explicit,Size=20)]
+    struct SessionHeader
+    {
+        [FieldOffset(0)] public int Level;
+        [FieldOffset(8)] public int SessionId;
+        [FieldOffset(12)] public int Connection;
+        [FieldOffset(16)] public int Flags;
+    }
+
+    public static bool? Locked()
+    {
+        if(!WTSQuerySessionInformationW(0,Id,25,out var data,out var size)) return null;
+        try {
+            if(size<Marshal.SizeOf<SessionHeader>()) return null;
+            var info=Marshal.PtrToStructure<SessionHeader>(data);
+            if(info.Level!=1 || info.SessionId!=Id) return null;
+            return info.Flags switch {0=>true,1=>false,_=>null};
+        } finally {WTSFreeMemory(data);}
+    }
+}
+
+// Serialize overlapping session and power notifications. Recheck the desired
+// state after slow device work so an intervening lock wins over a resume.
+sealed class SessionLighting(Func<bool?> readLock,params VendorLight[] lamps)
+{
+    readonly object gate=new();
+    bool locked,asleep,locking;
+    Task pending=Task.CompletedTask;
+    public Task Current {get {lock(gate) return pending;}}
+
+    public Task Change(bool? session=null,bool? sleep=null,bool? request=null)
+    {
+        lock(gate) {
+            bool wasDark=locked || asleep || locking;
+            bool resume=asleep && sleep==false;
+            bool suspend=!asleep && sleep==true;
+            locked=session??locked;
+            asleep=sleep??asleep;
+            locking=request??locking;
+            bool dark=locked || asleep || locking;
+            if(!resume && !suspend && wasDark==dark) return pending;
+            var previous=pending;
+            return pending=Task.Run(async ()=>{
+                try {await previous;} catch {}
+                if(resume) {
+                    await Task.Delay(650);
+                    lock(gate) {
+                        if(asleep) return;
+                        // The automatic resume can precede the lock notification.
+                        if(readLock()==true) locked=true;
+                    }
+                    try {
+                        await Task.WhenAll(lamps.Select(lamp=>lamp.PrepareWake())).WaitAsync(TimeSpan.FromSeconds(4));
+                    } catch { /* Recover slow devices independently. */ }
+                }
+                bool sleeping,black;
+                lock(gate) {
+                    sleeping=asleep;
+                    black=sleeping || locked || locking;
+                }
+                await Task.WhenAll(lamps.Select(lamp=>black ? lamp.Suspend(!sleeping) : lamp.Wake()));
+            });
+        }
+    }
+}
+
 sealed class Bridge
 {
 #if TESTING
@@ -123,6 +197,7 @@ sealed class Bridge
         }
         finally {gate.Release();}
     }
+    readonly SessionLighting lighting;
     public VendorLight Corsair {get;}
     public VendorLight Razer {get;}
     public VendorLight Aura {get;}
@@ -145,33 +220,51 @@ sealed class Bridge
         Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal,rgbReady.Task);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal,rgbReady.Task);
         Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal,rgbReady.Task);
+        lighting=new(WindowsSession.Locked,Corsair,Razer,Aura);
     }
-    // Called only by the tray window. Windows sends two resume messages on
-    // interactive wake. Queue transitions in order, once per sleep cycle.
-    bool asleep;
-    Task transition=Task.CompletedTask;
+
+    public void SessionChanged(bool locked)=>_=lighting.Change(session:locked);
+
     public void PowerChanged(bool suspend)
     {
-        if(asleep==suspend) return;
-        asleep=suspend;
-        var previous=transition;
-        transition=Task.Run(async ()=>{
-            try {await previous;} catch {}
-            VendorLight[] lamps=[Corsair,Razer,Aura];
-            if(suspend) {
-                await Task.WhenAll(lamps.Select(lamp=>lamp.Suspend()));
-            } else {
-                try {
-                    // Allow USB and vendor services to resume before reconnecting.
-                    await Task.Delay(650);
-                    await Task.WhenAll(lamps.Select(lamp=>lamp.PrepareWake())).WaitAsync(TimeSpan.FromSeconds(4));
-                } catch { /* A slow vendor must not hold back the others. */ }
-                finally {await Task.WhenAll(lamps.Select(lamp=>lamp.Wake()));}
-            }
-        });
-        // The suspend broadcast has a short Windows deadline. No UI work
-        // is required by the worker, and a stalled SDK cannot veto sleep.
+        var transition=lighting.Change(sleep:suspend);
+        // Windows gives the suspend broadcast a short deadline.
         if(suspend) try {transition.Wait(1150);} catch {}
+    }
+
+    volatile bool lockRequested;
+    async Task<int> LockSession(Func<bool> allowed)
+    {
+        if(Countdown.Pending || lockRequested) return 409;
+        lockRequested=true;
+        bool sent=false;
+        try {
+            // Never let an unresponsive lighting service prevent a lock.
+            try {await lighting.Change(request:true).WaitAsync(TimeSpan.FromMilliseconds(620));} catch {}
+            if(!allowed()) return 403;
+            if(!LockWorkStation()) return 409;
+            sent=true;
+            return 204;
+        } finally {
+            if(sent) _=FinishLock();
+            else {
+                lockRequested=false;
+                _=lighting.Change(request:false);
+            }
+        }
+    }
+
+    async Task FinishLock()
+    {
+        // LockWorkStation is asynchronous. Allow the notification to arrive,
+        // and recover if Windows accepted the call but never locked.
+        await Task.Delay(1200);
+#if TESTING
+        _=lighting.Change(request:false);
+#else
+        _=lighting.Change(session:WindowsSession.Locked(),request:false);
+#endif
+        lockRequested=false;
     }
 
     volatile UnicastIPAddressInformation[] addresses=[];
@@ -245,7 +338,7 @@ sealed class Bridge
         }
         ctx.RequestAborted.ThrowIfCancellationRequested();
         if(!action.HasValue) {
-            ctx.Response.StatusCode=!Allowed() ? 403 : Countdown.Pending || !LockWorkStation() ? 409 : 204;
+            ctx.Response.StatusCode=await LockSession(Allowed);
             return;
         }
         ctx.Response.StatusCode=Countdown.Request(Allowed,command:action.Value,player:player) ? 204 : 409;
@@ -428,6 +521,7 @@ sealed class Bridge
         while(!stop.IsCancellationRequested)
         try
         {
+            await lighting.Current;
             await Task.WhenAll(Corsair.Resume(),Razer.Resume(),Aura.Resume());
             using var cert=X509CertificateLoader.LoadPkcs12(Secret("identity.bin",Generate),null,X509KeyStorageFlags.UserKeySet);
             fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256);

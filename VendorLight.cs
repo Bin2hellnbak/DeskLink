@@ -59,7 +59,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     long restoreDeadline;
     LightFrame shown,from;
     long? fadeStart;
-    bool fading,scheduled,suspended;
+    bool fading,scheduled,suspended,holdBlack;
 
     // The enabled marker doubles as the per-user RGB preference. A plain
     // "1" from older versions means enabled but under vendor control.
@@ -222,13 +222,16 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
 
     async Task RefreshDriver()
     {
-        if(suspended) return;
-        if(startup is {IsCompleted:false} && Environment.TickCount64<restoreDeadline) return;
+        if(suspended && !holdBlack) return;
+        // Keep Chroma heartbeats and device recovery alive on the lock screen.
+        // A reconnect may only render black until Windows unlocks.
+        var target=suspended ? state with {Enabled=false} : state;
+        if(!suspended && startup is {IsCompleted:false} && Environment.TickCount64<restoreDeadline) return;
         if(driver is not IReconnectableRgb sdk) {
             if(Environment.TickCount64<retryAt) return;
             try {
                 if(appliedRevision==null) {
-                    await Begin(state,true);
+                    await Begin(target,true);
                     appliedRevision=0;
                     error=null;
                     signal();
@@ -247,7 +250,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         if(sdk.Listening && !sdk.Online) {Waiting();retryAt=0;return;}
         int revision=sdk.Revision;
         if(appliedRevision==revision || Environment.TickCount64<retryAt) return;
-        try {await Begin(state,true);}
+        try {await Begin(target,true);}
         catch {
             Waiting();
             retryAt=Environment.TickCount64+4000;
@@ -289,18 +292,18 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         finally {gate.Release();}
     }
 
-    // A vendor profile is opaque. Fade our layer down before handing it back.
     // Black is temporary. Never persist it or publish it as a light change.
-    public async Task Suspend()
+    public async Task Suspend(bool locked=false)
     {
         await gate.WaitAsync();
         try {
+            holdBlack=locked;
             if(suspended) return;
             suspended=true;
             Animate(false);
             if(monitor==null) return;
             await FadeOut(400);
-            if(shown!=default || driver is AuraDriver {Streaming:false})
+            if(shown!=default || appliedRevision==null || fadeMs==0 || driver is AuraDriver {Streaming:false})
                 try {await Write(default,Environment.TickCount64);} catch {}
             appliedRevision=null;
             ResetOutput();
@@ -336,7 +339,9 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         await gate.WaitAsync();
         try {
             if(!suspended) return;
-            suspended=false;
+            suspended=holdBlack=false;
+            appliedRevision=null;
+            retryAt=0;
             if(monitor!=null) await RefreshDriver();
         } finally {gate.Release();}
     }
@@ -404,10 +409,10 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             else
             {
                 var target=state.Apply(payload);
-                if(driver is AuraDriver && target==state && appliedRevision!=null) return 204;
+                if(target==state && (suspended || driver is AuraDriver && appliedRevision!=null)) return 204;
                 if(target!=state) await SaveOverride(target);
                 if(suspended) {
-                    Track(target,null);
+                    Track(target,appliedRevision);
                     signal();
                     return 204;
                 }
