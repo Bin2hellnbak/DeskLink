@@ -19,6 +19,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
     Task? pump;
     CancellationTokenSource? cancel;
     int service,directId;
+    bool reconnectBlend;
     volatile string status="Connecting to Aura";
     public string Status=>status;
 
@@ -100,7 +101,11 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
             if(tryDirect) {
                 status="Connecting to direct Aura";
                 try {
-                    try {await blend.ConnectAsync(500,stop);}
+                    // The service owns a single pipe. Closing the previous
+                    // session can take over a second while Aura releases COM.
+                    int timeout=reconnectBlend ? 5500 : 500;
+                    reconnectBlend=false;
+                    try {await blend.ConnectAsync(timeout,stop);}
                     catch(TimeoutException) {
                         direct=modern;
                         try {await modern.ConnectAsync(400,stop);}
@@ -123,6 +128,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
                     timeout.CancelAfter(cold ? 45000 : 2000);
                     try {
                         if(direct==blend) {
+                            reconnectBlend=true;
                             await direct.WriteAsync(BlendPacket(value.Color,value.Phase,value.Level),timeout.Token);
                             var ack=new byte[1];
                             await direct.ReadExactlyAsync(ack,timeout.Token);

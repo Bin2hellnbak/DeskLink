@@ -146,6 +146,16 @@ try {
     Check(await ShutdownRequest(confirmShutdown,"commands/sleep")==204);
     api.Countdown.Respond("now="+api.TestNotification);
     Check(api.LastCommand==PowerAction.Sleep);
+    Check(await ShutdownRequest(confirmShutdown,"commands/lock")==404);
+    await api.Share(s=>s with {Lock=true});
+    using(var locked=JsonDocument.Parse(await client.GetStringAsync("state")))
+        Check(locked.RootElement.GetProperty("exposure").GetProperty("lock").GetBoolean());
+    Check(await ShutdownRequest("{}","commands/lock")==400);
+    Check(await ShutdownRequest(confirmShutdown,"commands/lock")==204);
+    Check(api.LockRequests==1 && !api.Countdown.Pending);
+    await api.Share(s=>s with {Lock=false});
+    Check(await ShutdownRequest(confirmShutdown,"commands/lock")==404 && api.LockRequests==1);
+    Console.WriteLine("Simulated immediate lock, opt-in and revocation passed");
     await api.Share(s=>s with {Cpu=false,Memory=false,Uptime=false,Rgb=false,Display=false});
     using(var restricted=JsonDocument.Parse(await client.GetStringAsync("state"))) {
         var data=restricted.RootElement;
@@ -635,6 +645,27 @@ try {
     Check(fadeDriver.Last==0);
     await Task.Delay(550);
     Check(fadeDriver.Last==0xff0000);
+    var saved=fadeLamp.State;
+    await fadeLamp.Suspend();
+    Check(fadeDriver.Last==0 && fadeLamp.State==saved);
+    int writes=fadeDriver.Writes;
+    await fadeLamp.Tick();
+    Check(fadeDriver.Writes==writes);
+    await fadeLamp.Command("""{"color":{"r":255,"g":0,"b":0}}""",()=>true);
+    Check(fadeDriver.Last==0);
+    await fadeLamp.PrepareWake();
+    await fadeLamp.Wake();
+    await Task.Delay(175);
+    Check(fadeDriver.Last is >0 and <255);
+    await fadeLamp.Wake();
+    await Task.Delay(400);
+    Check(fadeDriver.Last==255);
+    await fadeLamp.Command("""{"state":"OFF"}""",()=>true);
+    await fadeLamp.Suspend();
+    await fadeLamp.PrepareWake();
+    await fadeLamp.Wake();
+    Check(fadeDriver.Last==0 && fadeLamp.State?.Enabled==false);
+    Console.WriteLine("Suspend, wake, queued changes, duplicate resume and off state passed");
 } finally {await fadeLamp.Enable(false);}
 Console.WriteLine("Startup, reconnect, interruption, power, mixed wave and idle fade checks passed");
 

@@ -76,7 +76,7 @@ Update both the Windows app and the HACS integration to 2.7 or newer.
 
 ## PC power controls
 
-Under **Commands**, each of **Shutdown**, **Restart** and **Sleep** enables its own Home Assistant button even with Media player off. Shutdown also controls whether the player can shut down the PC. Turning it off preserves the player's turn-on automation. On upgrade, Shutdown and Audio output inherit the previous Media player setting. Restart and Sleep start off.
+Under **Commands**, each of **Shutdown**, **Restart** and **Sleep** enables its own Home Assistant button even with Media player off. Shutdown also controls whether the player can shut down the PC. Turning it off preserves the player's turn-on automation. On upgrade, Shutdown and Audio output inherit the previous Media player setting. Restart, Sleep and Lock start off. **Lock** immediately locks the interactive Windows session without closing apps or using the countdown. A pending power countdown blocks Lock.
 
 Set **Command delay (seconds)** to 1–300. **Test notification** previews the notification safely. Dismissing a real notification leaves the timer running. Use Cancel to stop it. Requests cannot extend an active timer. Exiting DeskLink, revoking pairing or disabling the requested command cancels it. Disabling Media player cancels shutdown requested through the player only. Windows can block shutdown or restart for unsaved work. Sleep depends on hardware support.
 
@@ -122,6 +122,8 @@ Select **Rainbow cycle** for one shared colour that shifts through the spectrum 
 
 iCUE uses the reported LED positions, Chroma uses its device grids and direct Aura follows the SDK LED order. Single-zone devices cannot show a spatial gradient. For ASUS wave support upgrade the optional DeskLink Aura service too. The older direct service shows a uniform cycle. Static Aura fallback holds one colour. Windows Dynamic Lighting settings are not animated.
 
+On Windows suspend, DeskLink fades its active iCUE, Chroma and Aura lights to black without changing saved settings. On wake it reopens the case, refreshes iCUE devices and starts a fresh Aura session before fading back to the latest requested state. A light that was off stays off. Firmware lighting during sleep, Windows Dynamic Lighting preferences and vendor-managed profiles remain under their own control.
+
 When the **Lian Li O11 Dynamic Razer Edition** (1532:0F13) is the only Razer HID device, DeskLink keeps one direct connection to all 64 LEDs for Solid, Rainbow cycle, Rainbow wave and Off. Switching effects does not restart Chroma. DeskLink holds one local Chroma session to keep Synapse from periodically overriding the case. Heartbeats carry no colours. The USB writer sleeps between solid colour changes and checks for lost control every five seconds. Selecting Vendor profile releases the case. The wave travels down the 24 front LEDs and continues from front to back along both 20-LED underside strips. DeskLink scales each pixel to your chosen brightness. This sends temporary colour frames only and does not save a Synapse profile. The tray shows **O11D** during direct control. Other configurations use the Chroma grid. The layout follows the [O11D physical LED map](https://gitlab.com/signalrgb/signal-plugins/-/blob/master/Plugins/Razer/Razer_LianLi_Case.js).
 
 ### Startup and offline colours
@@ -134,7 +136,7 @@ At startup DeskLink waits up to 20 seconds for Home Assistant before restoring l
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/commands/{shutdown,restart,sleep}, /v1/audio/output, /v1/display/profile, /v1/light, /v1/icue, /v1/chroma, /v1/aura or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/commands/{shutdown,restart,sleep,lock}, /v1/audio/output, /v1/display/profile, /v1/light, /v1/icue, /v1/chroma, /v1/aura or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1

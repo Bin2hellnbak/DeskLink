@@ -9,11 +9,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
     entry.runtime_data.platform(entry, async_add_entities, "button",
                                 (PowerButton, "shutdown", "Shutdown"),
                                 (PowerButton, "restart", "Restart"),
-                                (PowerButton, "sleep", "Sleep"))
+                                (PowerButton, "sleep", "Sleep"),
+                                (PowerButton, "lock", "Lock"))
 
 
 class PowerButton(DeskEntity, ButtonEntity):
-    _icons = {"shutdown": "mdi:power", "restart": "mdi:restart", "sleep": "mdi:power-sleep"}
+    _icons = {"shutdown": "mdi:power", "restart": "mdi:restart", "sleep": "mdi:power-sleep", "lock": "mdi:lock"}
 
     @property
     def icon(self):

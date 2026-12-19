@@ -58,7 +58,7 @@ sealed class Tray : IDisposable
     public static void Wake()=>PostMessage(0xffff,restore,0,0);
     readonly Proc proc;
     IconData info;
-    public Tray(nint hwnd,Action show,Action quit,Action displayChanged)
+    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged)
     {
         int size=(int)(GetDpiForWindow(hwnd)/6);
         info=new(){size=Marshal.SizeOf<IconData>(),handle=hwnd,id=1,flags=7,callback=0x8051,
@@ -66,6 +66,8 @@ sealed class Tray : IDisposable
         proc=(h,m,w,l,id,data)=>{
             if (m==stop && stop!=0) {quit();return 0;}
             if (m is 0x007e or 0x0219 or 0x001a) displayChanged(); // Display, device or settings change.
+            // WM_POWERBROADCAST: suspend, automatic resume and interactive resume.
+            if(m==0x0218 && w is 4 or 18 or 7 or 6) powerChanged(w==4);
             if (m==restart) Shell_NotifyIcon(0,ref info);
             if (m==restore || (m==info.callback && (l==0x202 || l==0x400))) show();
             if (m==info.callback && l==0x205)

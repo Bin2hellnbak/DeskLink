@@ -33,6 +33,16 @@ sealed class Chroma : IRgbDriver
         chassis=null;
     }
 
+    internal async Task Reopen()
+    {
+        CloseCase();
+        nextProbe=retrySession=0;
+        if(session!=null) {
+            try {await Check();}
+            catch {try {await EndSession();} catch {}}
+        }
+    }
+
     internal static string Validate(string? address)
     {
         // Accept only Chroma's per-app loopback port. Reconstruct the entire URL.
@@ -172,6 +182,13 @@ sealed class Icue : IReconnectableRgb
     int? subscribed;
     volatile int memorySession;
     long firstWrite;
+    internal void RescanAfterSleep()
+    {
+        layouts.Clear();
+        Interlocked.Exchange(ref firstWrite,0);
+        memorySession=-1;
+    }
+
     public bool ReadyForAura {
         get {
             long first=Interlocked.Read(ref firstWrite);

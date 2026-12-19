@@ -278,5 +278,10 @@ except RuntimeError:
 else:
     raise AssertionError("Disabled button sent a command")
 coord.api.request.assert_awaited_once()
+coord.exposure["lock"] = True
+listeners[0]()
+assert buttons[-1].key == "lock"
+asyncio.run(buttons[-1].async_press())
+coord.api.request.assert_awaited_with("commands/lock", {"confirm":True})
 print("Independent power buttons, revocation and entity changes passed")
 print("Primary entity, session selection, audio, announcements and live updates passed")

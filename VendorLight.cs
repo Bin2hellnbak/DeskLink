@@ -59,7 +59,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     long restoreDeadline;
     LightFrame shown,from;
     long? fadeStart;
-    bool fading,scheduled;
+    bool fading,scheduled,suspended;
 
     // The enabled marker doubles as the per-user RGB preference. A plain
     // "1" from older versions means enabled but under vendor control.
@@ -190,7 +190,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     {
         if(!gate.Wait(0)) return;
         try {
-            if(Environment.TickCount64-now>=50 || (!fading && !state.Animated) || monitor==null || appliedRevision==null ||
+            if(suspended || Environment.TickCount64-now>=50 || (!fading && !state.Animated) || monitor==null || appliedRevision==null ||
                 driver is IReconnectableRgb sdk && (!sdk.Online || sdk.Revision!=appliedRevision)) return;
             var end=LightFrame.Target(state,now);
             if(driver is AuraDriver {Streaming:false} aura) {
@@ -222,6 +222,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
 
     async Task RefreshDriver()
     {
+        if(suspended) return;
         if(startup is {IsCompleted:false} && Environment.TickCount64<restoreDeadline) return;
         if(driver is not IReconnectableRgb sdk) {
             if(Environment.TickCount64<retryAt) return;
@@ -289,7 +290,58 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     }
 
     // A vendor profile is opaque. Fade our layer down before handing it back.
-    async Task FadeOut()
+    // Black is temporary. Never persist it or publish it as a light change.
+    public async Task Suspend()
+    {
+        await gate.WaitAsync();
+        try {
+            if(suspended) return;
+            suspended=true;
+            Animate(false);
+            if(monitor==null) return;
+            await FadeOut(400);
+            if(shown!=default || driver is AuraDriver {Streaming:false})
+                try {await Write(default,Environment.TickCount64);} catch {}
+            appliedRevision=null;
+            ResetOutput();
+        } finally {gate.Release();}
+    }
+
+    public async Task PrepareWake()
+    {
+        await gate.WaitAsync();
+        try {
+            if(!suspended || monitor==null) return;
+            retryAt=0;
+            // Ending the Aura pipe drops stale COM objects in the helper.
+            // Keep live iCUE and Chroma ownership to avoid a profile flash.
+            if(driver is AuraDriver) await driver.Release();
+            if(driver is Chroma chroma) await chroma.Reopen();
+            if(driver is Icue icue) icue.RescanAfterSleep();
+            await Write(default,Environment.TickCount64);
+            if(driver is AuraDriver aura) {
+                for(int i=0;i<50 && !aura.Streaming && !aura.Static;i++) {
+                    await aura.Check();
+                    await Task.Delay(50);
+                }
+            }
+        } catch {
+            if(driver is not IReconnectableRgb) try {await driver.Release();} catch {}
+            Waiting();
+        } finally {gate.Release();}
+    }
+
+    public async Task Wake()
+    {
+        await gate.WaitAsync();
+        try {
+            if(!suspended) return;
+            suspended=false;
+            if(monitor!=null) await RefreshDriver();
+        } finally {gate.Release();}
+    }
+
+    async Task FadeOut(int? limit=null)
     {
         if(appliedRevision==null || fadeMs==0 || shown==default || driver is AuraDriver {Streaming:false}) return;
         var start=Environment.TickCount64;
@@ -297,7 +349,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         try {
             while(true) {
                 long now=Environment.TickCount64;
-                double progress=(now-start)/(double)fadeMs;
+                double progress=(now-start)/(double)Math.Min(limit??fadeMs,fadeMs);
                 await Write(source.Blend(default,progress),now);
                 if(progress>=1) return;
                 await Task.Delay(20);
@@ -354,6 +406,11 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 var target=state.Apply(payload);
                 if(driver is AuraDriver && target==state && appliedRevision!=null) return 204;
                 if(target!=state) await SaveOverride(target);
+                if(suspended) {
+                    Track(target,null);
+                    signal();
+                    return 204;
+                }
                 var sdk=driver as IReconnectableRgb;
                 int revision=sdk?.Revision ?? 0;
                 try {

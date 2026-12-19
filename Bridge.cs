@@ -17,7 +17,7 @@ namespace DeskLink;
 
 // Legacy installations already allowed shutdown and output switching via Media.
 sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bool Cpu=true,
-    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true)
+    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false)
 {
     public bool Allows(PowerAction action)=>action switch {
         PowerAction.Shutdown=>Shutdown,PowerAction.Restart=>Restart,PowerAction.Sleep=>Sleep,_=>false
@@ -146,6 +146,34 @@ sealed class Bridge
         Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal,rgbReady.Task);
         Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal,rgbReady.Task);
     }
+    // Called only by the tray window. Windows sends two resume messages on
+    // interactive wake. Queue transitions in order, once per sleep cycle.
+    bool asleep;
+    Task transition=Task.CompletedTask;
+    public void PowerChanged(bool suspend)
+    {
+        if(asleep==suspend) return;
+        asleep=suspend;
+        var previous=transition;
+        transition=Task.Run(async ()=>{
+            try {await previous;} catch {}
+            VendorLight[] lamps=[Corsair,Razer,Aura];
+            if(suspend) {
+                await Task.WhenAll(lamps.Select(lamp=>lamp.Suspend()));
+            } else {
+                try {
+                    // Allow USB and vendor services to resume before reconnecting.
+                    await Task.Delay(650);
+                    await Task.WhenAll(lamps.Select(lamp=>lamp.PrepareWake())).WaitAsync(TimeSpan.FromSeconds(4));
+                } catch { /* A slow vendor must not hold back the others. */ }
+                finally {await Task.WhenAll(lamps.Select(lamp=>lamp.Wake()));}
+            }
+        });
+        // The suspend broadcast has a short Windows deadline. No UI work
+        // is required by the worker, and a stalled SDK cannot veto sleep.
+        if(suspend) try {transition.Wait(1150);} catch {}
+    }
+
     volatile UnicastIPAddressInformation[] addresses=[];
     void RefreshAddresses()=>addresses=NetworkInterface.GetAllNetworkInterfaces()
         .Where(n=>n.OperationalStatus==OperationalStatus.Up && n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
@@ -181,7 +209,7 @@ sealed class Bridge
             media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
             light=share.Rgb && (DynamicEnabled || Corsair.Enabled || Razer.Enabled || Aura.Enabled),
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
-            shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep
+            shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep,@lock=share.Lock
         };
         return Results.Json(new {revision,exposure,audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
             icue=share.Rgb?Corsair.State:null,chroma=share.Rgb?Razer.State:null,aura=share.Rgb?Aura.State:null,
@@ -191,9 +219,17 @@ sealed class Bridge
             uptime=share.Uptime?(long?)(Environment.TickCount64/1000):null});
     }
 
-    async Task Power(HttpContext ctx,string credential,PowerAction action,bool player=false)
+#if TESTING
+    public int LockRequests;
+    bool LockWorkStation() {LockRequests++;return true;}
+#else
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern bool LockWorkStation();
+#endif
+
+    async Task Power(HttpContext ctx,string credential,PowerAction? action,bool player=false)
     {
-        bool Allowed()=>sharing.Allows(action) && (!player || Media.Enabled) && credential==token;
+        bool Allowed()=>(action.HasValue ? sharing.Allows(action.Value) : sharing.Lock) && (!player || Media.Enabled) && credential==token;
         if(!Allowed()) {ctx.Response.StatusCode=404;return;}
         var req=ctx.Request;
         if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
@@ -208,7 +244,11 @@ sealed class Bridge
             return;
         }
         ctx.RequestAborted.ThrowIfCancellationRequested();
-        ctx.Response.StatusCode=Countdown.Request(Allowed,command:action,player:player) ? 204 : 409;
+        if(!action.HasValue) {
+            ctx.Response.StatusCode=!Allowed() ? 403 : Countdown.Pending || !LockWorkStation() ? 409 : 204;
+            return;
+        }
+        ctx.Response.StatusCode=Countdown.Request(Allowed,command:action.Value,player:player) ? 204 : 409;
     }
 
     readonly SemaphoreSlim uploads=new(1);
@@ -346,9 +386,10 @@ sealed class Bridge
             else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
                 await Power(ctx,credential,PowerAction.Shutdown,player:true);
             else if(req.Method=="POST" && req.Path.StartsWithSegments("/v1/commands",out var command)
-                && command.Value is "/shutdown" or "/restart" or "/sleep")
+                && command.Value is "/shutdown" or "/restart" or "/sleep" or "/lock")
                 await Power(ctx,credential,command.Value switch {
-                    "/restart"=>PowerAction.Restart,"/sleep"=>PowerAction.Sleep,_=>PowerAction.Shutdown});
+                    "/restart"=>PowerAction.Restart,"/sleep"=>PowerAction.Sleep,
+                    "/shutdown"=>PowerAction.Shutdown,"/lock"=>null,_=>throw new InvalidOperationException()});
             else if(req.Method=="POST" && (req.Path=="/v1/audio/output" || req.Path=="/v1/media/source" && Media.Enabled))
             {
                 if(!sharing.Output) {ctx.Response.StatusCode=404;return;}
