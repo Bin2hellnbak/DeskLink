@@ -196,8 +196,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     public bool Enabled=>enabled;
     public RgbState? State=>enabled ? state : null;
     public string Status=>!enabled ? "Off · Leave lighting to other apps" :
-        error ?? (driver is AuraDriver aura && state.Controlled ? aura.Status+" · " : "") + (!state.Controlled ? "Ready · Waiting for Home Assistant" :
-        state.Animated && driver is Chroma {DirectWave:true} ? $"O11D · Rainbow wave · {state.Level}%" :
+        error ?? (driver is AuraDriver aura && state.Controlled ? aura.Status+" · " : driver is Chroma {DirectCase:true} ? "O11D · " : "") + (!state.Controlled ? "Ready · Waiting for Home Assistant" :
+
         state.Animated ? $"Rainbow {state.Effect} · {state.Level}%" :
         state.Enabled ? $"Solid · #{state.R:X2}{state.G:X2}{state.B:X2} · {state.Level}%" : "LEDs off · Controlled by DeskLink");
 

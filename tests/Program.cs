@@ -511,6 +511,15 @@ Check(O11Wave.Distance(0,5)==0 && O11Wave.Distance(3,0)==23);
 Check(O11Wave.Distance(3,6)==24 && O11Wave.Distance(3,11)==24);
 Check(O11Wave.Distance(0,10)==43 && O11Wave.Distance(0,15)==43);
 Check(O11Wave.Report(4,0,100)[11]==8);
+foreach(int solid in new[]{0,0xFF3300,0x0080FF}) {
+    for(int row=0;row<4;row++) {
+        var frame=O11Wave.Report(row,777,0,solid);
+        for(int col=0;col<16;col++) {
+            int index=14+col*3;
+            Check((frame[index] | frame[index+1]<<8 | frame[index+2]<<16)==solid);
+        }
+    }
+}
 var keys=(int[][])Chroma.Grid("keyboard",0,100);
 Check(keys.Length==6 && keys[0].Length==22 && keys[0].Distinct().Count()==22 && keys[0].SequenceEqual(keys[5]));
 using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {

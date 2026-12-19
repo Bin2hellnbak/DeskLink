@@ -47,7 +47,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
         return 24+((col-6)%5)*4+(3-row);
     }
 
-    internal static byte[] Report(int row,int phase,int level)
+    internal static byte[] Report(int row,int phase,int level,int? uniform=null)
     {
         if(row is <0 or >4 || phase is <0 or >=Rainbow.Turn || level is <0 or >100)
             throw new ArgumentOutOfRangeException();
@@ -61,7 +61,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
         } else {
             b[6]=53; b[8]=3; b[11]=(byte)row; b[13]=15;
             for(int col=0;col<16;col++) {
-                int rgb=Rainbow.Color(phase-Distance(row,col)*Rainbow.Turn/44,level);
+                int rgb=uniform ?? Rainbow.Color(phase-Distance(row,col)*Rainbow.Turn/44,level);
                 int n=14+3*col;
                 b[n]=(byte)rgb; b[n+1]=(byte)(rgb>>8); b[n+2]=(byte)(rgb>>16);
             }
@@ -69,21 +69,40 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
         for(int i=3;i<89;i++) b[89]^=b[i];
         return b;
     }
-    volatile int brightness;
+    // VendorLight serializes requests. A single writer owns the case across
+    // every effect, so the last wave frame cannot overwrite a new solid colour.
+    sealed record Request(int? Uniform,int Level)
+    {
+        internal readonly TaskCompletionSource<bool> Applied=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    readonly AutoResetEvent changed=new(false);
+    volatile Request? current;
     volatile bool stopping,failed;
     Thread? worker;
 
-    public bool Play(int level)
+    public async Task<bool> Paint(int? uniform,int level,bool refresh=false)
     {
-        brightness=level;
-        if(worker==null) {
-            worker=new Thread(Render){IsBackground=true,Name="DeskLink O11D"};
-            worker.Start();
+        if(failed || stopping) return false;
+        var request=current;
+        if(refresh || request==null || request.Uniform!=uniform || request.Level!=level) {
+            current=request=new(uniform,level);
+            if(worker==null) {
+                worker=new Thread(Render){IsBackground=true,Name="DeskLink O11D"};
+                worker.Start();
+            } else changed.Set();
         }
-        return !failed;
+        try {return await request.Applied.Task.WaitAsync(TimeSpan.FromMilliseconds(750));}
+        catch(TimeoutException) {return false;}
     }
 
-    // Use a private timer only during wave playback. Do not change the
+    public async Task Check()
+    {
+        if(failed) throw new IOException();
+        // Reassert a static frame after sleep or a late Synapse startup.
+        if(current is {Uniform:int color} && !await Paint(color,0,true)) throw new IOException();
+    }
+
+    // Use a private timer only while updating the case. Do not change the
     // system timer resolution or busy-wait on the shared lighting clock.
     void Render()
     {
@@ -103,15 +122,16 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
             int failures=0;
             bool active=false;
             while(!stopping) {
+                var request=current!;
                 long now=clock.Elapsed.Ticks/10;
                 int phase=(int)((origin+now)%6000000*Rainbow.Turn/6000000);
-                int level=brightness;
+                int level=request.Level;
                 bool complete=true;
                 // Stay in custom mode between frames. Re-selecting it for
                 // every frame can interrupt the case's visible output.
                 for(int row=0;row<(active ? 4 : 5);row++) {
                     if(stopping) return;
-                    var report=Report(row,phase,level);
+                    var report=Report(row,phase,level,request.Uniform);
                     bool accepted=false;
                     for(int attempt=0;attempt<4;attempt++) {
                         if(!HidD_SetFeature(file,report,91)) throw new IOException();
@@ -125,7 +145,16 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                     }
                     if(!accepted) {complete=false;break;}
                 }
-                if(complete) active=true;
+                if(complete) {
+                    active=true;
+                    request.Applied.TrySetResult(true);
+                    if(request.Uniform.HasValue) {
+                        failures=0;
+                        while(!stopping && ReferenceEquals(request,current)) changed.WaitOne();
+                        next=clock.Elapsed.Ticks/10;
+                        continue;
+                    }
+                }
                 failures=complete ? 0 : failures+1;
                 if(failures>=5) throw new IOException();
                 // Skip missed deadlines instead of bursting queued frames.
@@ -136,13 +165,21 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
             }
         }
         catch {failed=true;}
-        finally {file.Dispose();}
+        finally {
+            failed=true;
+            current?.Applied.TrySetResult(false);
+            file.Dispose();
+        }
     }
 
     public void Dispose()
     {
         stopping=true;
         if(worker==null) file.Dispose();
-        else worker.Join(250);
+        else {
+            changed.Set();
+            if(!worker.Join(250)) return;
+        }
+        changed.Dispose();
     }
 }
