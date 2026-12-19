@@ -20,7 +20,7 @@ sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int 
     }
 }
 
-sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
+sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null)
 {
     readonly SemaphoreSlim gate=new(1);
     volatile bool enabled=File.Exists(flag);
@@ -29,6 +29,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     CancellationTokenSource? monitor;
     int? appliedRevision;
     long retryAt;
+    long restoreDeadline;
 
     // The enabled marker doubles as the per-user RGB preference. A plain
     // "1" from older versions means enabled but under vendor control.
@@ -52,7 +53,10 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
             var saved=JsonSerializer.Deserialize<RgbState>(File.ReadAllBytes(flag));
             if(saved is not {Controlled:true,Level:>=0 and <=100,R:>=0 and <=255,G:>=0 and <=255,B:>=0 and <=255})
                 return;
+            // Never block the API or the driver gate waiting for Home Assistant.
+            // A new command supersedes the saved colour immediately.
             Track(saved,null);
+            restoreDeadline=Environment.TickCount64+20000;
             Waiting();
         }
         catch(Exception ex) when(ex is JsonException or IOException or UnauthorizedAccessException)
@@ -65,6 +69,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
     void Track(RgbState target,int? revision)
     {
         state=target;
+        restoreDeadline=0;
         appliedRevision=revision;
         retryAt=0;
         error=null;
@@ -89,6 +94,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal)
 
     async Task RefreshDriver()
     {
+        if(startup is {IsCompleted:false} && Environment.TickCount64<restoreDeadline) return;
         if(driver is not IReconnectableRgb sdk) {
             if(Environment.TickCount64<retryAt) return;
             try {

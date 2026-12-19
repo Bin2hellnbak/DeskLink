@@ -27,6 +27,10 @@ class AccessDenied(Offline):
     """Pairing no longer valid."""
 
 
+class StoredByPc(HomeAssistantError):
+    """DeskLink saved the command and will retry when the SDK is ready."""
+
+
 class Api:
     def __init__(self, hass, data):
         self.session = async_get_clientsession(hass)
@@ -52,11 +56,11 @@ class Api:
                 if response.status == 409 and path == "display/profile":
                     raise HomeAssistantError("Could not apply display profile. Check connected monitors and the saved layout in DeskLink.")
                 if response.status == 409 and path == "icue":
-                    raise HomeAssistantError("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
+                    raise StoredByPc("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
                 if response.status == 409 and path == "aura":
-                    raise HomeAssistantError("Select Static, Single in Armoury Crate Aura Sync and check LightingService. DeskLink will retry automatically.")
+                    raise StoredByPc("Select Static, Single in Armoury Crate Aura Sync and check LightingService. DeskLink will retry automatically.")
                 if response.status == 409 and path == "chroma":
-                    raise HomeAssistantError("Check that Razer Chroma Apps is running and DeskLink is allowed, then retry")
+                    raise StoredByPc("Check that Razer Chroma Apps is running and DeskLink is allowed, then retry")
                 if response.status == 204:
                     return None
                 if response.status != 200:
@@ -102,25 +106,92 @@ class Coordinator(DataUpdateCoordinator):
             await self.async_refresh()
 
     async def _async_setup(self):
-        saved = await self.preference.async_load()
-        self.media_enabled = saved.get("enabled", True) if saved else True
+        saved = await self.preference.async_load() or {}
+        self.media_enabled = saved.get("enabled", True)
+        self.rgb_lock = asyncio.Lock()
+        self.rgb = saved.get("rgb", {})
+        self.pending = saved.get("pending")
+        self.online = False
+
+    def _preferences(self):
+        result = {"enabled": self.media_enabled}
+        if self.rgb:
+            result["rgb"] = self.rgb
+        if self.pending:
+            result["pending"] = self.pending
+        return result
+
+    def _offline(self):
+        data = {"media": {"state": "off"} if self.media_enabled else None}
+        for key, value in self.rgb.items():
+            data[key] = dict(value, enabled=False)
+            if self.pending:
+                if self.pending.get("release"):
+                    if key != "light":
+                        data[key]["controlled"] = False
+                else:
+                    data[key].update(self.pending["color"], level=self.pending["brightness"],
+                                     enabled=self.pending["state"] == "ON", controlled=key != "light")
+        return data
+
+    async def _send_rgb(self, targets, body):
+        results = await asyncio.gather(*(self.api.request(key, body) for key in targets),
+                                       return_exceptions=True)
+        return {key: result for key, result in zip(targets, results) if isinstance(result, Exception)}
+
+    async def set_rgb(self, targets, body, fallback):
+        async with self.rgb_lock:
+            errors = await self._send_rgb(targets, body) if self.online else {}
+            if not self.online or any(isinstance(e, Unreachable) for e in errors.values()):
+                # Store a complete desired state, even for a brightness-only edit or OFF.
+                # Only connection loss allows queuing. Never mask a pairing failure.
+                if any(not isinstance(e, (Unreachable, StoredByPc)) for e in errors.values()):
+                    return errors
+                self.online = False
+                self.pending = body if body.get("release") else {**fallback, **body}
+                await self.preference.async_save(self._preferences())
+                self.update_interval = timedelta(seconds=5)
+                self.async_set_updated_data(self._offline())
+                return {}
+        await self.async_request_refresh()
+        return errors
 
     async def _async_update_data(self):
+        async with self.rgb_lock:
+            return await self._refresh_pc()
+
+    async def _refresh_pc(self):
+        replay = bool(self.pending)
         try:
-            state = await self.api.request("state")
+            state = await self.api.request("state?rgb=pending" if replay else "state")
+            if replay:
+                targets = [key for key in ("icue", "chroma", "aura", "light")
+                           if state.get(key) is not None and not (key == "light" and self.pending.get("release"))]
+                errors = await self._send_rgb(targets, self.pending)
+                for error in errors.values():
+                    if not isinstance(error, StoredByPc):
+                        raise error
+                state = await self.api.request("state")
+                self.pending = None
         except Unreachable:
+            self.online = False
             self.update_interval = timedelta(seconds=5)
-            # A successful offline snapshot keeps the player and its device trigger
-            # registered even if HA starts before Windows. Other entities lack data.
-            return {"media": {"state": "off"} if self.media_enabled else None}
+            return self._offline()
         except Offline as exc:
+            self.update_interval = timedelta(seconds=5)
             raise UpdateFailed(str(exc)) from exc
 
+        self.online = True
         self.update_interval = timedelta(seconds=25 if "revision" in state else 5)
         enabled = state.get("shutdown", state.get("media") is not None)
-        if enabled != self.media_enabled:
-            self.media_enabled = enabled
-            await self.preference.async_save({"enabled": enabled})
+        rgb = {key: state[key] for key in ("icue", "chroma", "aura", "light") if state.get(key) is not None}
+        immediate = replay or enabled != self.media_enabled or rgb.keys() != self.rgb.keys()
+        changed = rgb != self.rgb
+        self.media_enabled, self.rgb = enabled, rgb
+        if immediate:
+            await self.preference.async_save(self._preferences())
+        elif changed:
+            self.preference.async_delay_save(self._preferences, 5)
         return state
 
 class DeskEntity(CoordinatorEntity):

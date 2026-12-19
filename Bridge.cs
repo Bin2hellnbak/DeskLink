@@ -82,6 +82,7 @@ sealed class Bridge
     public VendorLight Corsair {get;}
     public VendorLight Razer {get;}
     public VendorLight Aura {get;}
+    readonly TaskCompletionSource rgbReady=new(TaskCreationOptions.RunContinuationsAsynchronously);
     public DisplayProfiles Profiles {get;}
     public Bridge()
     {
@@ -92,9 +93,9 @@ sealed class Bridge
 #endif
         Profiles=new(Folder,media.Signal);
         var icue=new Icue();
-        Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal);
-        Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal);
-        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal);
+        Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal,rgbReady.Task);
+        Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal,rgbReady.Task);
+        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal,rgbReady.Task);
     }
     volatile UnicastIPAddressInformation[] addresses=[];
     void RefreshAddresses()=>addresses=NetworkInterface.GetAllNetworkInterfaces()
@@ -246,7 +247,12 @@ sealed class Bridge
         {
             var req=ctx.Request;
             if(req.Method=="GET" && req.Path=="/v1/state")
+            {
+                // A paired client with offline edits first reads enabled targets,
+                // then posts the new colours before releasing saved overrides.
+                if(req.Query["rgb"]!="pending") rgbReady.TrySetResult();
                 await (await State()).ExecuteAsync(ctx);
+            }
             else if(req.Method=="POST" && req.Path=="/v1/light" && DynamicEnabled && req.HasJsonContentType())
             {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);

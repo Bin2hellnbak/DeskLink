@@ -1,5 +1,4 @@
 """One PC RGB entity per paired DeskLink PC."""
-import asyncio
 
 from homeassistant.components.light import LightEntity, ColorMode, LightEntityFeature
 from homeassistant.exceptions import HomeAssistantError
@@ -70,14 +69,10 @@ class Lighting(DeskEntity, LightEntity):
     async def _apply(self, targets, body):
         if not targets:
             raise HomeAssistantError("No compatible lighting controls available")
-        # One slow or unavailable SDK must not prevent the other lights updating.
-        results = await asyncio.gather(
-            *(self.coordinator.api.request(key, body) for key in targets),
-            return_exceptions=True,
-        )
-        await self.coordinator.async_request_refresh()
+        fallback = {"brightness": self.value["level"] or 100, "color": dict(zip("rgb", self.rgb_color))}
+        errors = await self.coordinator.set_rgb(targets, body, fallback)
         failures = [f"{self._names[key]} ({result})"
-                    for key, result in zip(targets, results) if isinstance(result, Exception)]
+                    for key, result in errors.items()]
         if failures:
             raise HomeAssistantError("Could not update " + ", ".join(failures))
 

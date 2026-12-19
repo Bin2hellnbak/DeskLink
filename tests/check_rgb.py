@@ -9,6 +9,22 @@ class Error(Exception):
     pass
 
 
+class Unreachable(Error):
+    pass
+
+
+class StoredByPc(Error):
+    pass
+
+
+from datetime import timedelta
+code = (Path(__file__).resolve().parents[1] / "custom_components/desklink/__init__.py").read_text()
+DataUpdateCoordinator = object
+Offline = Error
+UpdateFailed = RuntimeError
+exec(code[code.index("class Coordinator("):code.index("class DeskEntity(")])
+
+
 class DeskEntity:
     def __init__(self, coordinator, key, name):
         self.coordinator, self.key, self.name = coordinator, key, name
@@ -39,8 +55,12 @@ async def check():
             raise Error("Offline")
 
     fail = False
-    coordinator = SimpleNamespace(data=data, uid="pc", api=SimpleNamespace(request=request),
-                                  async_request_refresh=AsyncMock())
+    coordinator = object.__new__(Coordinator)
+    coordinator.preference = SimpleNamespace(async_load=AsyncMock(return_value=None), async_save=AsyncMock())
+    await coordinator._async_setup()
+    coordinator.data, coordinator.uid, coordinator.online = data, "pc", True
+    coordinator.api = SimpleNamespace(request=request)
+    coordinator.async_request_refresh = AsyncMock()
     entities = []
     entry = SimpleNamespace(runtime_data=coordinator, entry_id="1")
     await env["async_setup_entry"](None, entry, entities.extend)
@@ -74,6 +94,43 @@ async def check():
     else:
         raise AssertionError("Missing SDK failure")
     assert sent["icue"] == sent["chroma"] and "light" not in sent
+
+    coordinator.api.request = AsyncMock(return_value=dict(data, shutdown=True))
+    await coordinator._async_update_data()
+    coordinator.api.request.side_effect = Unreachable()
+    coordinator.async_set_updated_data = lambda snapshot: setattr(coordinator, "data", snapshot)
+    await light.async_turn_on(rgb_color=(20,30,40))
+    assert light.is_on and light.rgb_color == (20,30,40)
+    await light.async_turn_on(brightness=128)
+    await light.async_turn_off()
+    assert not light.is_on
+    await light.async_turn_on(rgb_color=(8,9,10))
+    saved = coordinator.preference.async_save.await_args.args[0]
+    coordinator.preference.async_load.return_value = saved
+    await coordinator._async_setup()
+    coordinator.data = await coordinator._async_update_data()
+    assert light.is_on and light.brightness == 128 and light.rgb_color == (8,9,10)
+    assert coordinator.data["media"]["state"] == "off"
+    coordinator.api.request.side_effect = Error("bad certificate")
+    try:
+        await coordinator._async_update_data()
+        raise AssertionError("accepted invalid certificate")
+    except UpdateFailed:
+        assert coordinator.pending
+    sent.clear()
+    async def reconnect(key, body=None):
+        if key.startswith("state"):
+            return {"aura":data["aura"], "icue":data["icue"], "shutdown":True}
+        sent[key] = body
+        if key == "icue":
+            raise StoredByPc()
+    coordinator.api.request = reconnect
+    await coordinator._async_update_data()
+    assert sent == dict.fromkeys(("icue","aura"), {"state":"ON","color":{"r":8,"g":9,"b":10},"brightness":50})
+    assert "pending" not in coordinator.preference.async_save.await_args.args[0]
+    sent.clear()
+    await coordinator._async_update_data()
+    assert not sent
 
 
 async def migration():

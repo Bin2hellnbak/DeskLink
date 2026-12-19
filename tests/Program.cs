@@ -447,8 +447,12 @@ try {
     Check(await boot.Command("""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""",()=>true)==204);
     await boot.Close();
     cold.Online=false;
-    boot=Restart();
+    var rgbReady=new TaskCompletionSource();
+    boot=new(bootFlag,cold,()=>{},rgbReady.Task);
     await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening && boot.State!.Controlled);
+    rgbReady.SetResult();
     await boot.Tick();
     Check(cold.Listening && cold.Last==null && boot.State!.Controlled);
     await boot.Tick();
@@ -456,6 +460,14 @@ try {
     cold.Revision++;
     await boot.Tick();
     Check(cold.Last==0x320080);
+    await boot.Close();
+    boot=new(bootFlag,cold,()=>{},new TaskCompletionSource().Task);
+    await boot.Resume();
+    await boot.Tick();
+    Check(!cold.Listening);
+    await boot.Command("""{"state":"ON","color":{"r":0,"g":255,"b":0}}""",()=>true);
+    await boot.Tick();
+    Check(cold.Last==0x008000);
     await boot.Command("""{"state":"OFF"}""",()=>true);
     await boot.Close();
     boot=Restart();
@@ -463,7 +475,7 @@ try {
     await boot.Tick();
     Check(cold.Last==0 && !boot.State!.Enabled && boot.State.Level==50);
     await boot.Command("""{"state":"ON"}""",()=>true);
-    Check(cold.Last==0x320080);
+    Check(cold.Last==0x008000);
     await boot.Command("""{"release":true}""",()=>true);
     await boot.Close();
     boot=Restart();
