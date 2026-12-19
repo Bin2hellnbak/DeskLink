@@ -177,6 +177,7 @@ sealed class Bridge
             next.Save(Folder);
             if(next.HasSensor("download_rate")!=sharing.HasSensor("download_rate") ||
                next.HasSensor("upload_rate")!=sharing.HasSensor("upload_rate")) sensors.ResetNetwork();
+            if(!next.HasSensor("gpu_temperature") && !next.HasSensor("gpu_usage")) sensors.Hardware.Close();
             sharing=next;
             Countdown.CancelRevoked();
             if(!next.Output) media.ReadOutputs(false);
@@ -636,7 +637,7 @@ sealed class Bridge
                     } finally {dns.Unadvertise(profile);}
                 }
             }
-            finally {await app.StopAsync();await Task.WhenAll(Corsair.Close(),Razer.Close(),Aura.Close());media.Dispose();}
+            finally {await app.StopAsync();sensors.Hardware.Close();await Task.WhenAll(Corsair.Close(),Razer.Close(),Aura.Close());media.Dispose();}
         }
         catch when(stop.IsCancellationRequested) {return;}
         catch(Exception ex)

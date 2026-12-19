@@ -9,7 +9,11 @@ sealed class PcSensors
 {
     internal sealed record Sensor(string Group,string Key,string Name,string Detail,string Icon,
         string? Unit=null,string? DeviceClass=null,bool Measurement=false);
+    public readonly HardwareReadings Hardware=new();
     public static readonly Sensor[] List=[
+        new("Hardware","cpu_temperature","CPU temperature","Hottest core (°C) · Requires Core Temp","thermometer","°C","temperature"),
+        new("Hardware","gpu_temperature","GPU temperature","First NVIDIA GPU (°C)","thermometer","°C","temperature"),
+        new("Hardware","gpu_usage","GPU usage","First NVIDIA GPU utilisation (%)","expansion-card","%"),
         new("Personalisation","accent_color","Windows accent colour","Hex colour used by Windows","palette"),
         new("Personalisation","windows_theme","Windows theme","Light or dark system interface","theme-light-dark"),
         new("Personalisation","app_theme","App theme","Default light or dark mode for apps","application"),
@@ -114,6 +118,9 @@ sealed class PcSensors
             object? value=null;
             try {
                 switch(key) {
+                    case "cpu_temperature": value=HardwareReadings.CpuTemperature();break;
+                    case "gpu_temperature": value=Hardware.Gpu(false);break;
+                    case "gpu_usage": value=Hardware.Gpu(true);break;
                     case "accent_color": value=Accent();break;
                     case "windows_theme": value=Theme("SystemUsesLightTheme");break;
                     case "app_theme": value=Theme("AppsUseLightTheme");break;

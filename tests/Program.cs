@@ -131,7 +131,7 @@ try {
         var tag=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(catalogBytes)).ToLowerInvariant();
         Check(legacyState.RootElement.GetProperty("catalog").GetString()==tag);
         Check(descriptors.GetProperty("version").GetInt32()==1);
-        Check(descriptors.GetProperty("sensor").EnumerateObject().Count()==20);
+        Check(descriptors.GetProperty("sensor").EnumerateObject().Count()==23);
         Check(descriptors.GetProperty("sensor").GetProperty("memory_available").GetProperty("unit").GetString()=="GiB");
         Check(descriptors.GetProperty("button").GetProperty("lock").GetProperty("name").GetString()=="Lock");
         Check(descriptors.GetProperty("switch").GetProperty("demo_switch").GetProperty("name").GetString()=="Demo switch");
@@ -155,7 +155,17 @@ try {
     Console.WriteLine("Authenticated catalog, legacy state, dynamic buttons, typed switches and authorization passed");
     using(var metrics=JsonDocument.Parse(await client.GetStringAsync("state"))) {
         var values=metrics.RootElement.GetProperty("sensors");
-        Check(values.EnumerateObject().Count()==17);
+        Check(values.EnumerateObject().Count()==20);
+        var hardware=new[]{"cpu_temperature","gpu_temperature","gpu_usage"}.ToDictionary(k=>k,k=>values.GetProperty(k));
+        foreach(var (key,value) in hardware) {
+            Console.WriteLine($"{key} = {value.GetRawText()}");
+            Check(value.ValueKind==JsonValueKind.Null || value.GetDouble()>=0 && value.GetDouble()<=(key=="gpu_usage"?100:150));
+        }
+        if(Environment.GetEnvironmentVariable("DESKLINK_DISCOVERY_FIXTURE") is string discoveryFile) {
+            using var catalog=JsonDocument.Parse(await client.GetStringAsync("entities"));
+            var sensor=hardware.Keys.ToDictionary(k=>k,k=>catalog.RootElement.GetProperty("sensor").GetProperty(k));
+            File.WriteAllText(discoveryFile,JsonSerializer.Serialize(new {sensor,hardware}));
+        }
         var accent=values.GetProperty("accent_color").GetString();
         Check(accent==PcSensors.Accent() && accent!.Length==7 && accent[0]=='#');
         Check(values.GetProperty("memory_available").GetDouble()>0 && values.GetProperty("memory_used").GetDouble()>0);

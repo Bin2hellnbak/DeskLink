@@ -317,7 +317,7 @@ print("Custom button press, rename, offline state and removal passed")
 
 source = (folder / "sensor.py").read_text(encoding="utf-8-sig")
 sensors = dict(SensorDeviceClass=SimpleNamespace(DURATION="duration", DATA_SIZE="data_size", DATA_RATE="data_rate",
-                                                 FREQUENCY="frequency", BATTERY="battery"),
+                                                 FREQUENCY="frequency", BATTERY="battery", TEMPERATURE="temperature"),
                SensorStateClass=SimpleNamespace(MEASUREMENT="measurement"), DeskEntity=ButtonBase, SensorEntity=object)
 exec(source[source.index("EXTRA ="):], sensors)
 sensor_entities = []
@@ -397,6 +397,26 @@ assert coord.catalog_tag==tag
 assert asyncio.run(coord._discover(None))
 assert not coord.catalog and toggles[0].is_on is None
 assert len(sensor_entities)==6 and len(toggles)==1
+# Replay the Windows API test's actual catalog and readings when available.
+import os
+import json
+if fixture := os.getenv("DESKLINK_DISCOVERY_FIXTURE"):
+    with open(fixture, encoding="utf-8") as stream:
+        sample = json.load(stream)
+    coord.api.request = AsyncMock(return_value={"version":1, "sensor":sample["sensor"]})
+    assert asyncio.run(coord._discover("d"*64))
+    coord.exposure["sensors"].update(dict.fromkeys(sample["hardware"], True))
+    coord.data = {"sensors":sample["hardware"]}
+    sensor_sync()
+    sensor_sync()
+    assert len(sensor_entities)==9
+    for metric in sensor_entities[-3:]:
+        temperature = metric.key.endswith("_temperature")
+        assert metric.native_value == sample["hardware"][metric.key]
+        assert metric._attr_native_unit_of_measurement == ("°C" if temperature else "%")
+        assert metric._attr_device_class == ("temperature" if temperature else None)
+        assert metric._attr_state_class == "measurement"
+    print("Hardware sensor discovery passed", sample["hardware"])
 print("App-only sensor, switch and button discovery, caching, invalid metadata, offline and downgrade passed")
 print("Independent power buttons, revocation and entity changes passed")
 print("Primary entity, session selection, audio, announcements and live updates passed")

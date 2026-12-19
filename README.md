@@ -114,7 +114,8 @@ For contributors, add a sensor to `PcSensors.List` with its local reader. Regist
 
 ## Entities
 
-- CPU usage, physical memory usage and uptime. **Sensors** also offers 17 independent switches, off by default. Readings share the existing state request.
+- CPU usage, physical memory usage and uptime. **Sensors** also offers 20 independent switches, off by default. Readings share the existing state request.
+  - Hardware includes CPU temperature (hottest core from [Core Temp](https://www.alcpu.com/CoreTemp/) running on the PC), GPU temperature and GPU usage (first NVIDIA GPU via the installed NVML driver). Each sensor is optional. Missing providers report unknown. DeskLink does not install drivers or need administrator rights. Home Assistant integration 2.22.0 discovers all three without an update.
   - Personalisation includes Windows accent colour (`#RRGGBB`), Windows theme and app theme. The accent is independent of PC RGB.
   - Session reports lock state and idle seconds. Storage and memory report used and available RAM, Windows drive usage and free space.
   - Network rates average Ethernet and Wi-Fi traffic in Mbit/s between polls. The first reading needs two samples. Virtual adapters can also count traffic.
