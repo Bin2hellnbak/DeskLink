@@ -11,7 +11,7 @@ sealed class PcSensors
         string? Unit=null,string? DeviceClass=null,bool Measurement=false);
     public readonly HardwareReadings Hardware=new();
     public static readonly Sensor[] List=[
-        new("Hardware","cpu_temperature","CPU temperature","Hottest core (°C) · Requires Core Temp","thermometer","°C","temperature"),
+        new("Hardware","cpu_temperature","CPU temperature","Hottest core or package (°C) · DeskLink CPU service","thermometer","°C","temperature"),
         new("Hardware","gpu_temperature","GPU temperature","First NVIDIA GPU (°C)","thermometer","°C","temperature"),
         new("Hardware","gpu_usage","GPU usage","First NVIDIA GPU utilisation (%)","expansion-card","%"),
         new("Personalisation","accent_color","Windows accent colour","Hex colour used by Windows","palette"),

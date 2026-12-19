@@ -12,6 +12,11 @@ try {
     foreach ($file in @('DeskLink.exe','DeskLink.pri','App.xbf','DeskLink.ico','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.UI.pri')) {
         if (!(Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Missing $file" }
     }
+    $cpu=Join-Path $PWD 'bin\DeskLinkCpu'
+    dotnet publish installer/Cpu/DeskLinkCpu.csproj -c Release -o $cpu
+    if ($LASTEXITCODE) { throw 'CPU service build failed' }
+    & $Compiler /Qp "/O$payload" "/DAppVersion=$version" "/DPayload=$cpu" "$PSScriptRoot\Cpu.iss"
+    if ($LASTEXITCODE) { throw 'CPU setup failed' }
     & $Compiler /Qp "/O$out" "/DAppVersion=$version" "/DPayload=$payload" "$PSScriptRoot\DeskLink.iss"
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
     Get-FileHash (Join-Path $out 'DeskLink-Setup-x64.exe')

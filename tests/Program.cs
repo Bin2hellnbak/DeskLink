@@ -140,6 +140,11 @@ try {
     }
     Check(await ShutdownRequest(confirmShutdown,"actions/demo_action")==404);
     Check(await ShutdownRequest("""{"value":true}""","switches/demo_switch")==404);
+    Check(HardwareReadings.Decode((100L<<16)|5250,101)==52.5);
+    Check(HardwareReadings.Decode((100L<<16)|5250,109)==null);
+    Check(HardwareReadings.Decode((100L<<16)|5250,99)==null);
+    Check(HardwareReadings.Decode((100L<<16)|20000,100)==null);
+    Check(HardwareReadings.Decode(0,0)==null);
     var enabledKeys=PcSensors.List.Select(x=>x.Key).ToArray();
     await api.Share(s=>s with {Sensors=enabledKeys});
     Check(await ShutdownRequest(confirmShutdown,"actions/unknown")==404);

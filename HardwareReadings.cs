@@ -5,33 +5,22 @@ namespace DeskLink;
 
 sealed class HardwareReadings
 {
-    // Core Temp SDK CORE_TEMP_SHARED_DATA. Drop the reader after each
-    // sample so we can't keep stale data alive when the publisher exits.
+    // One atomic snapshot from the separate CPU service. No retained
+    // mapping handles or cached temperatures across stop, sleep or crash.
     public static double? CpuTemperature()
     {
-        foreach(string name in new[]{@"Global\CoreTempMappingObject","CoreTempMappingObject"}) {
-            try {
-                using var map=MemoryMappedFile.OpenExisting(name,MemoryMappedFileRights.Read);
-                using var data=map.CreateViewAccessor(0,2686,MemoryMappedFileAccess.Read);
-                return Hottest(data);
-            } catch(IOException) {} catch(UnauthorizedAccessException) {}
-        }
-        return null;
+        try {
+            using var map=MemoryMappedFile.OpenExisting(@"Global\DeskLink.Cpu.1",MemoryMappedFileRights.Read);
+            using var data=map.CreateViewAccessor(0,8,MemoryMappedFileAccess.Read);
+            return Decode(data.ReadInt64(0),DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        } catch(IOException) {return null;}
+        catch(UnauthorizedAccessException) {return null;}
     }
 
-    internal static double? Hottest(MemoryMappedViewAccessor data)
+    internal static double? Decode(long sample,long now)
     {
-        uint cores=data.ReadUInt32(1536),packages=data.ReadUInt32(1540);
-        if(cores is 0 or >256 || packages is 0 or >128 || cores*packages>256) return null;
-        bool fahrenheit=data.ReadByte(2684)!=0,delta=data.ReadByte(2685)!=0;
-        double? max=null;
-        for(int i=0;i<cores*packages;i++) {
-            double c=data.ReadSingle(1544+4*i);
-            if(fahrenheit) c=(c-(delta?0:32))*5/9;
-            if(delta) c=data.ReadUInt32(1024+4*(i/cores))-c;
-            if(c is >0 and <=150 && (max==null || c>max)) max=c;
-        }
-        return max is double t?Math.Round(t,1):null;
+        long age=now-(sample>>16),hundredths=sample&65535;
+        return age is >=0 and <=8 && hundredths is >0 and <=15000?hundredths/100.0:null;
     }
 
     // Access is serialised by Bridge. Keep NVML warm between requests.
