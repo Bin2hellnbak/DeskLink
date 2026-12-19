@@ -94,7 +94,57 @@ try {
     Check(await ShutdownRequest(confirmShutdown)==401);
     Check(await ShutdownRequest(confirmShutdown,"commands/shutdown")==401);
     Check(api.ShutdownRequests==0);
+    api.Custom.Save(null,"Local test","echo local_only_281",false);
+    string commandId=api.Custom.Items.Single().Id;
+    string customPath="commands/custom/"+commandId;
+    Check(await ShutdownRequest(confirmShutdown,customPath)==401);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
+    Check(await ShutdownRequest(confirmShutdown,customPath)==404);
+    Check(!(await client.GetStringAsync("state")).Contains(commandId));
+    api.Custom.Save(commandId,"Renamed","echo local_only_281",true);
+    var customState=await client.GetStringAsync("state");
+    Check(!customState.Contains("local_only_281"));
+    using(var parsed=JsonDocument.Parse(customState))
+        Check(parsed.RootElement.GetProperty("exposure").GetProperty("custom").GetProperty(commandId).GetString()=="Renamed");
+    Check(await ShutdownRequest("""{"confirm":true,"line":"other"}""",customPath)==400);
+    Check(await ShutdownRequest("""{"confirm":false}""",customPath)==400);
+    Check(await ShutdownRequest(confirmShutdown,"commands/custom/"+Guid.NewGuid().ToString("N"))==404);
+    Check(api.Custom.SimulatedLine==null);
+    Check(await ShutdownRequest(confirmShutdown,customPath)==204);
+    Check(api.Custom.SimulatedLine=="echo local_only_281");
+    Check(await ShutdownRequest(confirmShutdown,customPath)==429);
+    api.Custom.Save(commandId,"Renamed","echo local_only_281",false);
+    Check(await ShutdownRequest(confirmShutdown,customPath)==404);
+    api.Custom.Delete(commandId);
+    Check(await ShutdownRequest(confirmShutdown,customPath)==404);
+    Console.WriteLine("Authenticated custom command buttons, local-only lines, cooldown and revocation passed");
+    using(var defaults=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        Check(!defaults.RootElement.GetProperty("sensors").EnumerateObject().Any());
+        Check(!defaults.RootElement.GetProperty("exposure").GetProperty("sensors").GetProperty("accent_color").GetBoolean());
+    }
+    var enabledKeys=PcSensors.List.Select(x=>x.Key).ToArray();
+    await api.Share(s=>s with {Sensors=enabledKeys});
+    using(var metrics=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        var values=metrics.RootElement.GetProperty("sensors");
+        Check(values.EnumerateObject().Count()==17);
+        var accent=values.GetProperty("accent_color").GetString();
+        Check(accent==PcSensors.Accent() && accent!.Length==7 && accent[0]=='#');
+        Check(values.GetProperty("memory_available").GetDouble()>0 && values.GetProperty("memory_used").GetDouble()>0);
+        Check(values.GetProperty("disk_usage").GetDouble() is >=0 and <=100);
+        Check(values.GetProperty("display_count").GetInt32()>0);
+        Console.WriteLine($"Windows accent {accent}, resolution {values.GetProperty("display_resolution")}, refresh {values.GetProperty("refresh_rate")} Hz");
+    }
+    await Task.Delay(1150);
+    using(var extra=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        foreach(var field in extra.RootElement.GetProperty("sensors").EnumerateObject())
+            if(field.Value.ValueKind==JsonValueKind.Null) Console.WriteLine("No local reading: "+field.Name);
+    }
+    await api.Share(s=>s with {Sensors=["accent_color"]});
+    using(var only=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        Check(only.RootElement.GetProperty("sensors").EnumerateObject().Single().Name=="accent_color");
+    }
+    await api.Share(s=>s.WithSensor("accent_color",false));
+    Console.WriteLine("Opt-in sensor values and independent revocation passed");
     Check(await DisplayRequest("""{"value":"Not saved"}""")==409);
     Check(await DisplayRequest("""{"screens":[]}""")==400);
     api.Profiles.Edit(null,"Temporary profile");
@@ -577,6 +627,29 @@ foreach(int solid in new[]{0,0xFF3300,0x0080FF}) {
             Check((frame[index] | frame[index+1]<<8 | frame[index+2]<<16)==solid);
         }
     }
+}
+string cmdFolder=Path.Combine(Path.GetTempPath(),"DeskLinkCustom-"+Guid.NewGuid().ToString("N"));
+try {
+    var commands=new CustomCommands(cmdFolder,()=>{});
+    commands.Save(null,"Test button","exit /b 23",true);
+    var savedCommand=commands.Items.Single();
+    Check(commands.Validate("Test button","echo ok",null)!=null);
+    Check(commands.Validate("New","a\nb",null)!=null);
+    var restored=new CustomCommands(cmdFolder,()=>{});
+    Check(restored.Items.Single()==savedCommand);
+    string path=Path.Combine(cmdFolder,"custom-commands.bin");
+    Check(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains(savedCommand.Line));
+    Check(restored.Press(savedCommand.Id,()=>false)==403);
+    using var shell=System.Diagnostics.Process.Start(CustomCommands.StartInfo(savedCommand.Line))!;
+    await shell.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    Check(shell.ExitCode==23);
+    File.WriteAllBytes(path,[1,2,3]);
+    var broken=new CustomCommands(cmdFolder,()=>{});
+    Check(broken.Damaged && broken.Buttons.Count==0);
+    Console.WriteLine("Encrypted commands, restart, damaged storage and harmless Windows shell launch passed");
+} finally {
+    File.Delete(Path.Combine(cmdFolder,"custom-commands.bin"));
+    if(Directory.Exists(cmdFolder)) Directory.Delete(cmdFolder);
 }
 await DeviceChecks.Run();
 var keys=(int[][])Chroma.Grid("keyboard",0,100);

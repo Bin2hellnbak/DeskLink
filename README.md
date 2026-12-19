@@ -90,6 +90,16 @@ Alternatively, use an event trigger with event type `desklink_turn_on_requested`
 
 When the paired PC stops responding, the player shows **Off** and still accepts a turn-on request, even after Home Assistant restarts. It returns to idle or playback when DeskLink responds again. Sleep, signing out, closing DeskLink or a network outage can also look like Off. DeskLink runs at Windows sign-in, so the PC may be awake before the player comes back online. Authentication and certificate failures are treated as errors. Turning off the Windows Media player sharing toggle disables the entity and power controls.
 
+## Custom commands
+
+1. Open DeskLink → **Custom commands → Add command**.
+2. Name the button, enter a trusted Windows Command Prompt line such as `notepad.exe` and switch on **Show in Home Assistant**. Commands start disabled.
+3. Save and press the new button on your PC's Home Assistant device. You can also use it in an automation with `button.press`.
+
+Only the PC can define or edit commands. DeskLink encrypts the list for the current Windows user. The paired client receives enabled names and opaque IDs. It cannot supply arguments or read command lines and output. A rename keeps the button ID. Disabling or deleting a command immediately blocks further presses. It does not stop an already launched program.
+
+Commands run immediately, including while the session is locked, under your Windows account from your user folder. Use full paths in quotes for programs outside PATH. DeskLink refuses to start commands when the tray is elevated. A successful press means Command Prompt started. The program may still fail or require interaction. Repeated presses of the same button within one second are rejected and offline presses are never queued. Anyone with the pairing key can trigger enabled commands. Keep passwords out of command lines and enable only actions you trust.
+
 ## Optional high priority startup
 
 Standard uses the Windows startup list. High priority uses a task at your own interactive logon with no added delay. Both launch silently. Windows may request administrator approval to create or remove the task. The tray app runs with normal privileges and CPU priority. No password is stored. Startup timing depends on Windows and the PC. This does not start the app before sign-in. Choose Standard or Off to remove the task before moving the executable.
@@ -100,7 +110,11 @@ Update both the Windows app and the Home Assistant integration. Download the lat
 
 ## Entities
 
-- CPU usage between samples, physical memory usage and uptime since boot. Readings share a single state request.
+- CPU usage, physical memory usage and uptime. **Sensors** also offers 17 independent switches, off by default. Readings share the existing state request.
+  - Personalisation includes Windows accent colour (`#RRGGBB`), Windows theme and app theme. The accent is independent of PC RGB.
+  - Session reports lock state and idle seconds. Storage and memory report used and available RAM, Windows drive usage and free space.
+  - Network rates average Ethernet and Wi-Fi traffic in Mbit/s between polls. The first reading needs two samples. Virtual adapters can also count traffic.
+  - Displays report the number of active desktop monitors, primary resolution and nominal refresh rate. Power sensors report the power source, battery status and battery percentage where available.
 - **PC RGB** controls Windows Dynamic Lighting and optional vendor lighting systems together. Enable Windows Dynamic Lighting, Corsair iCUE, Razer Chroma and ASUS Aura in the tray app as needed. Colour, brightness and power go to all available targets. If one fails, the others still receive the command. The colour comes from the first active target in order of iCUE, Chroma, Aura and Windows. **Vendor profile** releases the SDK overrides and leaves Windows unchanged. On upgrade the original Dynamic Lighting entity ID is retained. Update automations targeting the removed iCUE and Chroma entities to use PC RGB.
   - After setting PC RGB, open **RGB → Devices** under each vendor. Select which devices follow the light. **Refresh devices** reconnects a changed setup. Aura discovery can briefly restore Armoury Crate lighting. DeskLink stores the selections on this PC and keeps one Home Assistant light.
   - Leave iCUE running, turn Device Memory Mode off for each device, enable the software SDK and approve DeskLink when prompted. DeskLink saves the latest Corsair colour, brightness and on/off state locally. It restores those settings at sign-in even if iCUE starts later, and when devices reconnect. Choose Vendor profile or disable Corsair in DeskLink to clear the override. If upgrading from a version that never saved your colour, set PC RGB once to save it. The installer includes the x64 redistributable from [Corsair iCUE SDK 4.0.84](https://github.com/CorsairOfficial/cue-sdk/releases/tag/v4.0.84).
@@ -143,7 +157,7 @@ At startup DeskLink waits up to 20 seconds for Home Assistant before restoring l
 
 Discovery advertises a certificate-derived identifier, protocol version and network endpoint. Treat discovery as untrusted. The pairing key includes the SHA-256 certificate pin and a random 192-bit bearer secret. Home Assistant verifies the certificate before transmitting the secret. Windows protects stored credentials with current-user DPAPI under %LOCALAPPDATA%/DeskLink. Protect Home Assistant configuration and backups. Any holder of the key on the LAN can read and control enabled features, including PC shutdown when Media player is enabled. Use Revoke access if compromised.
 
-Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/commands/{shutdown,restart,sleep,lock}, /v1/audio/output, /v1/display/profile, /v1/light, /v1/icue, /v1/chroma, /v1/aura or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
+Only local IPv4 and loopback requests are accepted. The API permits GET /v1/state, GET /v1/changes, GET /v1/media/clock, GET /v1/media/artwork?id=… and POST to /v1/commands/{shutdown,restart,sleep,lock}, /v1/commands/custom/{id}, /v1/audio/output, /v1/display/profile, /v1/light, /v1/icue, /v1/chroma, /v1/aura or /v1/media/{audio,announce,prepare,transport,mode,session,play,pause,play_pause,previous,next,stop,source,volume,mute,up,down,seek,shuffle,repeat,shutdown}. HTTPS requires TLS 1.2 or 1.3. Keep the bundled runtime current by rebuilding with a patched .NET 10 SDK. Quit the app before rebuilding.
 
     # From source, with .NET 10 SDK and Inno Setup 6.7.3 on PATH
     .\installer\build.ps1

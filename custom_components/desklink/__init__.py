@@ -51,6 +51,14 @@ class Api:
             ) as response:
                 if response.status == 401:
                     raise AccessDenied("Pair DeskLink again")
+                if path.startswith("commands/custom/") and response.status != 204:
+                    if response.status == 429:
+                        raise HomeAssistantError("Wait a second before pressing this button again")
+                    if response.status == 404:
+                        raise HomeAssistantError("The command is disabled or deleted in DeskLink")
+                    if response.status == 403:
+                        raise HomeAssistantError("Check pairing and run DeskLink without administrator privileges")
+                    raise HomeAssistantError("DeskLink could not start the command")
                 if response.status == 409 and path.startswith("commands/"):
                     raise HomeAssistantError("Check DeskLink for a pending command or blocked notification")
                 if response.status == 409 and path == "media/shutdown":
@@ -93,20 +101,21 @@ class Coordinator(DataUpdateCoordinator):
         self.device = DeviceInfo(identifiers={("desklink", self.uid)}, name=entry.title,
                                  manufacturer="DeskLink", model="Windows PC")
 
-    def platform(self, entry, add, domain, *specs):
+    def platform(self, entry, add, domain, *specs, group=None):
         """Change entity membership only for explicit PC settings, never on loss of connectivity."""
         previous = {}
 
         def sync():
             additions = []
+            switches = self.exposure.get(group, {}) if group else self.exposure
             for factory, key, name in specs:
-                enabled = self.exposure.get(key, domain != "button")
+                enabled = switches.get(key, group is None and domain != "button")
                 if previous.get(key) == enabled:
                     continue
                 previous[key] = enabled
                 if enabled:
                     additions.append(factory(self, key, name))
-                elif key in self.exposure:
+                elif key in switches:
                     registry = er.async_get(self.hass)
                     entity_id = registry.async_get_entity_id(domain, "desklink", f"{self.uid}_{key}")
                     if entity_id and registry.async_get(entity_id).config_entry_id == entry.entry_id:

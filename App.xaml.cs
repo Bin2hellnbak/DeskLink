@@ -393,11 +393,47 @@ public partial class App : Application
         };
         commands.Children.Add(power);
         var sensors=new StackPanel {Spacing=2};
-        stack.Children.Add(Section("Sensors","\uE9D9",sensors,()=>Active((bridge.Shared.Cpu,"CPU usage"),
-            (bridge.Shared.Memory,"Memory usage"),(bridge.Shared.Uptime,"Uptime"))));
+        stack.Children.Add(CommandPanel());
+        stack.Children.Add(Section("Sensors","\uE9D9",sensors,()=>{
+            var share=bridge.Shared;
+            int count=new[]{share.Cpu,share.Memory,share.Uptime}.Count(v=>v)+PcSensors.List.Count(s=>share.HasSensor(s.Key));
+            return $"{count} of {PcSensors.List.Length+3} enabled";
+        }));
+        void Heading(string name)=>sensors.Children.Add(new TextBlock {
+            Text=name,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,Margin=new Thickness(4,10,0,2)});
+        Heading("System");
         Option(sensors,"CPU usage","Processor load (%)",()=>bridge.Shared.Cpu,value=>bridge.Share(s=>s with {Cpu=value}));
         Option(sensors,"Memory usage","Physical memory in use (%)",()=>bridge.Shared.Memory,value=>bridge.Share(s=>s with {Memory=value}));
         Option(sensors,"Uptime","Time since Windows started",()=>bridge.Shared.Uptime,value=>bridge.Share(s=>s with {Uptime=value}));
+
+        foreach(var group in PcSensors.List.GroupBy(s=>s.Group)) {
+            Heading(group.Key);
+            foreach(var sensor in group) {
+                Option(sensors,sensor.Name,sensor.Detail,()=>bridge.Shared.HasSensor(sensor.Key),
+                    value=>bridge.Share(s=>s.WithSensor(sensor.Key,value)));
+                if(sensor.Key=="accent_color") {
+                    var preview=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8,Margin=new Thickness(4,0,0,6)};
+                    var square=new Border {Width=18,Height=18,CornerRadius=new(4)};
+                    var code=Hint("");
+                    preview.Children.Add(square);
+                    preview.Children.Add(code);
+                    sensors.Children.Add(preview);
+                    sections.Add(()=>{
+                        preview.Visibility=Visibility.Collapsed;
+                        if(!bridge.Shared.HasSensor("accent_color")) return;
+                        try {
+                            var hex=PcSensors.Accent();
+                            if(hex!=code.Text) {
+                                code.Text=hex;
+                                square.Background=new SolidColorBrush(Color.FromArgb(255,Convert.ToByte(hex[1..3],16),
+                                    Convert.ToByte(hex[3..5],16),Convert.ToByte(hex[5..7],16)));
+                            }
+                            preview.Visibility=Visibility.Visible;
+                        } catch {}
+                    });
+                }
+            }
+        }
 
         var rgb=new StackPanel {Spacing=6};
         stack.Children.Add(Section("RGB","\uE790",rgb,()=>!bridge.Shared.Rgb ? "Off" :

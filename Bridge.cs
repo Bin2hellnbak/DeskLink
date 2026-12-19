@@ -17,8 +17,17 @@ namespace DeskLink;
 
 // Legacy installations already allowed shutdown and output switching via Media.
 sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bool Cpu=true,
-    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false)
+    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false,string[]? Sensors=null)
 {
+    public bool HasSensor(string key)=>Sensors?.Contains(key)==true;
+    public Sharing WithSensor(string key,bool on)
+    {
+        if(!PcSensors.List.Any(x=>x.Key==key)) throw new ArgumentException();
+        var selected=(Sensors??[]).ToHashSet();
+        if(on) selected.Add(key); else selected.Remove(key);
+        return this with {Sensors=selected.Order().ToArray()};
+    }
+
     public bool Allows(PowerAction action)=>action switch {
         PowerAction.Shutdown=>Shutdown,PowerAction.Restart=>Restart,PowerAction.Sleep=>Sleep,_=>false
     };
@@ -157,6 +166,7 @@ sealed class Bridge
         Countdown.Cancel();
     }
     volatile Sharing sharing;
+    readonly PcSensors sensors=new();
     public Sharing Shared=>sharing;
     public async Task Share(Func<Sharing,Sharing> change)
     {
@@ -164,6 +174,8 @@ sealed class Bridge
         try {
             var next=change(sharing);
             next.Save(Folder);
+            if(next.HasSensor("download_rate")!=sharing.HasSensor("download_rate") ||
+               next.HasSensor("upload_rate")!=sharing.HasSensor("upload_rate")) sensors.ResetNetwork();
             sharing=next;
             Countdown.CancelRevoked();
             if(!next.Output) media.ReadOutputs(false);
@@ -217,6 +229,7 @@ sealed class Bridge
     public VendorLight Aura {get;}
     readonly TaskCompletionSource rgbReady=new(TaskCreationOptions.RunContinuationsAsynchronously);
     public DisplayProfiles Profiles {get;}
+    public CustomCommands Custom {get;}
     public Bridge()
     {
 #if TESTING
@@ -230,6 +243,7 @@ sealed class Bridge
         Countdown=new(Folder,Notice.Show,Notice.Remove,Notice.Execute);
 #endif
         Profiles=new(Folder,media.Signal);
+        Custom=new(Folder,media.Signal);
         var icue=new Icue();
         Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal,rgbReady.Task);
         Razer=new(Path.Combine(Folder,"chroma.enabled"),chroma,media.Signal,rgbReady.Task);
@@ -240,7 +254,11 @@ sealed class Bridge
         lighting=new(WindowsSession.Locked,Corsair,Razer,Aura);
     }
 
-    public void SessionChanged(bool locked)=>_=lighting.Change(session:locked);
+    public void SessionChanged(bool locked)
+    {
+        _=lighting.Change(session:locked);
+        if(sharing.HasSensor("session_state")) media.Signal();
+    }
 
     public void PowerChanged(bool suspend)
     {
@@ -319,9 +337,11 @@ sealed class Bridge
             media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
             light=share.Rgb && (DynamicEnabled || Corsair.Enabled || Razer.Enabled || Aura.Enabled),
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
-            shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep,@lock=share.Lock
+            shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep,@lock=share.Lock,
+            sensors=PcSensors.List.ToDictionary(s=>s.Key,s=>share.HasSensor(s.Key)),
+            custom=Custom.Buttons
         };
-        return Results.Json(new {revision,exposure,audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
+        return Results.Json(new {revision,exposure,sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
             icue=share.Rgb?Corsair.State:null,chroma=share.Rgb?Razer.State:null,aura=share.Rgb?Aura.State:null,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
             light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
@@ -337,10 +357,10 @@ sealed class Bridge
     static extern bool LockWorkStation();
 #endif
 
-    async Task Power(HttpContext ctx,string credential,PowerAction? action,bool player=false)
+    async Task Power(HttpContext ctx,string credential,PowerAction? action,bool player=false,string? customId=null)
     {
         bool Allowed()=>(action.HasValue ? sharing.Allows(action.Value) : sharing.Lock) && (!player || Media.Enabled) && credential==token;
-        if(!Allowed()) {ctx.Response.StatusCode=404;return;}
+        if(customId==null && !Allowed()) {ctx.Response.StatusCode=404;return;}
         var req=ctx.Request;
         if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
@@ -354,6 +374,10 @@ sealed class Bridge
             return;
         }
         ctx.RequestAborted.ThrowIfCancellationRequested();
+        if(customId!=null) {
+            ctx.Response.StatusCode=Custom.Press(customId,()=>credential==token && !deadline.IsCancellationRequested);
+            return;
+        }
         if(!action.HasValue) {
             ctx.Response.StatusCode=await LockSession(Allowed);
             return;
@@ -495,6 +519,9 @@ sealed class Bridge
             }
             else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
                 await Power(ctx,credential,PowerAction.Shutdown,player:true);
+            else if(req.Method=="POST" && req.Path.StartsWithSegments("/v1/commands/custom",out var target)
+                && target.Value is {Length:33} suffix && Guid.TryParseExact(suffix[1..],"N",out var custom))
+                await Power(ctx,credential,null,customId:custom.ToString("N"));
             else if(req.Method=="POST" && req.Path.StartsWithSegments("/v1/commands",out var command)
                 && command.Value is "/shutdown" or "/restart" or "/sleep" or "/lock")
                 await Power(ctx,credential,command.Value switch {

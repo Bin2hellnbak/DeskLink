@@ -248,7 +248,7 @@ ns["er"] = SimpleNamespace(async_get=lambda hass: reg)
 class ButtonBase:
     available = True
     def __init__(self, coordinator, key, name):
-        self.coordinator, self.key = coordinator, key
+        self.coordinator, self.key, self._attr_name = coordinator, key, name
 
 source = (folder / "button.py").read_text(encoding="utf-8-sig")
 env = dict(DeskEntity=ButtonBase, ButtonEntity=object, HomeAssistantError=RuntimeError)
@@ -283,5 +283,55 @@ listeners[0]()
 assert buttons[-1].key == "lock"
 asyncio.run(buttons[-1].async_press())
 coord.api.request.assert_awaited_with("commands/lock", {"confirm":True})
+# Native command buttons have stable IDs on rename and are never queued offline.
+env["er"] = SimpleNamespace(async_get=lambda hass: reg, async_entries_for_config_entry=lambda registry, key: [])
+reg.async_update_entity = Mock()
+reg.async_remove.reset_mock()
+reg.async_get_entity_id = lambda domain, platform, uid: "button.example"
+command_id = "af" * 16
+coord.exposure["custom"] = {command_id: "Example"}
+listeners[1]()
+button = buttons[-1]
+assert button.name == "Example"
+asyncio.run(button.async_press())
+coord.api.request.assert_awaited_with(f"commands/custom/{command_id}", {"confirm":True})
+coord.exposure["custom"] = {command_id: "Renamed"}
+listeners[1]()
+assert buttons[-1] is button and button.name == "Renamed"
+reg.async_update_entity.assert_called_once_with("button.example", original_name="Renamed")
+coord.online = False
+listeners[1]()
+assert button.value is None
+reg.async_remove.assert_not_called()
+coord.online = True
+coord.exposure["custom"] = {}
+listeners[1]()
+reg.async_remove.assert_called_once_with("button.example")
+try:
+    asyncio.run(button.async_press())
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("Removed command ran")
+print("Custom button press, rename, offline state and removal passed")
+
+source = (folder / "sensor.py").read_text(encoding="utf-8-sig")
+sensors = dict(SensorDeviceClass=SimpleNamespace(DURATION="duration", DATA_SIZE="data_size", DATA_RATE="data_rate",
+                                                 FREQUENCY="frequency", BATTERY="battery"),
+               SensorStateClass=SimpleNamespace(MEASUREMENT="measurement"), DeskEntity=ButtonBase, SensorEntity=object)
+exec(source[source.index("EXTRA ="):], sensors)
+sensor_entities = []
+coord.exposure = {}
+asyncio.run(sensors["async_setup_entry"](None, entry, sensor_entities.extend))
+assert len(sensor_entities) == 3
+coord.exposure["sensors"] = {"accent_color":True, "download_rate":True, "idle_time":False}
+coord.data = {"sensors":{"accent_color":"#0099EE", "download_rate":0}}
+listeners[-1]()
+assert len(sensor_entities) == 5
+assert sensor_entities[3].native_value == "#0099EE" and sensor_entities[4].native_value == 0
+assert sensor_entities[4]._attr_native_unit_of_measurement == "Mbit/s"
+coord.data = {}
+assert sensor_entities[3].value is None
+print("Old client compatibility and optional sensor mapping passed")
 print("Independent power buttons, revocation and entity changes passed")
 print("Primary entity, session selection, audio, announcements and live updates passed")
