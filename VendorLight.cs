@@ -25,7 +25,29 @@ sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int 
     }
 }
 
-sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null)
+// A frame is a uniform RGB contribution plus a spatial wave. Blending
+// these components keeps the wave moving even if a fade is interrupted.
+readonly record struct LightFrame(int Color,int Wave)
+{
+    internal static LightFrame Target(RgbState state,long now)
+    {
+        if(!state.Animated) return new(state.Color,0);
+        return state.Effect=="wave" ? new(0,state.Level)
+            : new(Rainbow.Color((int)(now%18000)*Rainbow.Turn/18000,state.Level),0);
+    }
+
+    internal LightFrame Blend(LightFrame to,double progress)
+    {
+        var x=Math.Clamp(progress,0,1);
+        var t=x*x*(3-2*x);
+        int Mix(int a,int b)=>(int)Math.Round(a+(b-a)*t);
+        int a=Color,b=to.Color;
+        return new(Mix(a&255,b&255) | Mix(a>>8&255,b>>8&255)<<8 | Mix(a>>16,b>>16)<<16,
+            Mix(Wave,to.Wave));
+    }
+}
+
+sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null,int fadeMs=750)
 {
     readonly SemaphoreSlim gate=new(1);
     volatile bool enabled=File.Exists(flag);
@@ -35,6 +57,9 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     int? appliedRevision;
     long retryAt;
     long restoreDeadline;
+    LightFrame shown,from;
+    long? fadeStart;
+    bool fading,scheduled;
 
     // The enabled marker doubles as the per-user RGB preference. A plain
     // "1" from older versions means enabled but under vendor control.
@@ -79,7 +104,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
 
     void Track(RgbState target,int? revision)
     {
-        if(state.Animated!=target.Animated) Animate(target.Animated);
+        if(revision==null) ResetOutput();
         state=target;
         restoreDeadline=0;
         appliedRevision=revision;
@@ -99,6 +124,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             _=>"Waiting for Razer · Check Chroma Apps"
         };
         appliedRevision=null;
+        ResetOutput();
         if(error==message) return;
         error=message;
         signal();
@@ -108,39 +134,84 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     static readonly object ClockLock=new();
     static readonly HashSet<VendorLight> Active=[];
     static VendorLight[] running=[];
+    static int slowTick;
     static readonly System.Threading.Timer Clock=new(t=>{
         long now=Environment.TickCount64;
-        foreach(var lamp in Volatile.Read(ref running)) _=lamp.Frame(now);
+        bool regular=(Interlocked.Increment(ref slowTick)&1)==0;
+        foreach(var lamp in Volatile.Read(ref running))
+            if(regular || Volatile.Read(ref lamp.fading)) _=lamp.Frame(now);
     },null,Timeout.Infinite,Timeout.Infinite);
 
     void Animate(bool active)
     {
+        if(scheduled==active) return;
+        scheduled=active;
         lock(ClockLock) {
             if(active) {
-                if(Active.Add(this) && Active.Count==1) Clock.Change(50,50);
+                if(Active.Add(this) && Active.Count==1) Clock.Change(25,25);
             } else if(Active.Remove(this) && Active.Count==0) Clock.Change(Timeout.Infinite,Timeout.Infinite);
             Volatile.Write(ref running,Active.ToArray());
         }
     }
 
-    static int Phase(RgbState target,long now)
+    void ResetOutput()
     {
-        int period=target.Effect=="wave" ? 6000 : 18000;
-        return (int)(now%period)*Rainbow.Turn/period;
+        fading=false;
+        shown=default;
+        fadeStart=null;
+        Animate(false);
     }
 
-    Task Paint(RgbState target,long now)=>target.Animated
-        ? driver.Frame(Phase(target,now),target.Level,target.Effect=="wave")
-        : driver.Set(target.Color);
+    async Task Write(LightFrame frame,long now)
+    {
+        if(frame.Wave>0) await driver.Mix(frame.Color,(int)(now%6000)*Rainbow.Turn/6000,frame.Wave);
+        else await driver.Set(frame.Color);
+        shown=frame;
+    }
+
+    async Task Begin(RgbState target,bool reconnect)
+    {
+        long now=Environment.TickCount64;
+        if(reconnect) shown=default;
+        from=shown;
+        var end=LightFrame.Target(target,now);
+        fading=fadeMs>0 && from!=end && driver is not AuraDriver {Static:true};
+        if(!fading) {
+            await Write(end,now);
+        } else if(reconnect) {
+            // Establish the SDK connection with black before starting the clock.
+            await Write(default,now);
+        }
+        fadeStart=driver is AuraDriver {Streaming:false} ? null : Environment.TickCount64;
+        Animate(fading || target.Animated);
+    }
 
     async Task Frame(long now)
     {
         if(!gate.Wait(0)) return;
         try {
-            if(Environment.TickCount64-now>=50 || !state.Animated || monitor==null || appliedRevision==null ||
-                driver is IReconnectableRgb sdk && (!sdk.Online || sdk.Revision!=appliedRevision) ||
-                driver is AuraDriver aura && !aura.Streaming) return;
-            await Paint(state,now);
+            if(Environment.TickCount64-now>=50 || (!fading && !state.Animated) || monitor==null || appliedRevision==null ||
+                driver is IReconnectableRgb sdk && (!sdk.Online || sdk.Revision!=appliedRevision)) return;
+            var end=LightFrame.Target(state,now);
+            if(driver is AuraDriver {Streaming:false} aura) {
+                if(!aura.Static) return;
+                // The static fallback reloads an XML effect, so send only the endpoint.
+                if(fading) await Write(end,now);
+                fading=false;
+                Animate(false);
+                return;
+            }
+            if(fading) {
+                fadeStart??=now;
+                double progress=(now-fadeStart.Value)/(double)fadeMs;
+                if(progress<1) {
+                    await Write(from.Blend(end,progress),now);
+                    return;
+                }
+                fading=false;
+                Animate(state.Animated);
+            }
+            await Write(end,now);
         }
         catch {
             if(driver is not IReconnectableRgb) try {await driver.Release();} catch {}
@@ -156,7 +227,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             if(Environment.TickCount64<retryAt) return;
             try {
                 if(appliedRevision==null) {
-                    await Paint(state,Environment.TickCount64);
+                    await Begin(state,true);
                     appliedRevision=0;
                     error=null;
                     signal();
@@ -175,13 +246,13 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         if(sdk.Listening && !sdk.Online) {Waiting();retryAt=0;return;}
         int revision=sdk.Revision;
         if(appliedRevision==revision || Environment.TickCount64<retryAt) return;
-        try {await Paint(state,Environment.TickCount64);}
+        try {await Begin(state,true);}
         catch {
             Waiting();
             retryAt=Environment.TickCount64+4000;
             return;
         }
-        appliedRevision=revision;
+        appliedRevision=sdk.Revision;
         error=null;
         signal();
     }
@@ -217,9 +288,27 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         finally {gate.Release();}
     }
 
+    // A vendor profile is opaque. Fade our layer down before handing it back.
+    async Task FadeOut()
+    {
+        if(appliedRevision==null || fadeMs==0 || shown==default || driver is AuraDriver {Streaming:false}) return;
+        var start=Environment.TickCount64;
+        var source=shown;
+        try {
+            while(true) {
+                long now=Environment.TickCount64;
+                double progress=(now-start)/(double)fadeMs;
+                await Write(source.Blend(default,progress),now);
+                if(progress>=1) return;
+                await Task.Delay(20);
+            }
+        } catch { /* Always release the SDK even after a device disconnect. */ }
+    }
+
     async Task Release()
     {
-        if(state.Animated) Animate(false);
+        ResetOutput();
+        appliedRevision=null;
         monitor?.Cancel();
         monitor?.Dispose();
         monitor=null;
@@ -257,6 +346,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             if(doc.RootElement.TryGetProperty("release",out var release) && release.GetBoolean())
             {
                 await SaveOverride(null);
+                await FadeOut();
                 await Release();
             }
             else
@@ -267,8 +357,10 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 var sdk=driver as IReconnectableRgb;
                 int revision=sdk?.Revision ?? 0;
                 try {
-                    await Paint(target,Environment.TickCount64);
-                    Track(target,revision);
+                    bool reconnect=appliedRevision!=revision || monitor==null;
+                    if(target==state && fading && !reconnect) return 204;
+                    await Begin(target,reconnect);
+                    Track(target,sdk?.Revision ?? revision);
                 }
                 catch {
                     if(sdk==null) try {await driver.Release();} catch {}
@@ -291,4 +383,3 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         finally {gate.Release();}
     }
 }
-

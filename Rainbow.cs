@@ -4,6 +4,17 @@ namespace DeskLink
     internal static class Rainbow
     {
         internal const int Turn=1536;
+        // Saturate channels independently to contain rounding at full brightness.
+        internal static int Overlay(int rgb,int phase,int level)
+        {
+            if(level==0) return rgb;
+            int wave=Color(phase,level);
+            if(rgb==0) return wave;
+            int result=0;
+            for(int shift=0;shift<=16;shift+=8)
+                result|=System.Math.Min(255,((rgb>>shift)&255)+((wave>>shift)&255))<<shift;
+            return result;
+        }
         internal static int Color(int phase,int level)
         {
             int h=(phase%Turn+Turn)%Turn;

@@ -344,7 +344,7 @@ foreach(byte partial in new byte[]{0,1,2}) {
     catch(IOException) {}
 }
 Console.WriteLine("Direct RGB byte order and both-device acknowledgement passed");
-var colorQueue=AuraDriver.Queue();
+var colorQueue=AuraDriver.Queue<int>();
 var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var ack=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var delivered=new List<int>();
@@ -363,7 +363,7 @@ Check(delivered.SequenceEqual([1,100]));
 Console.WriteLine("Aura burst coalescing and immediate reply handling passed");
 
 var mock=new FakeRgb();
-var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{});
+var rgb=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRGB"+Guid.NewGuid().ToString("N")),mock,()=>{},fadeMs:0);
 try {
     await rgb.Enable(true);
     const string solid="""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""";
@@ -397,7 +397,7 @@ foreach(var url in new[]{"http://localhost:1234/other","http://localhost:80/chro
 Console.WriteLine("RGB opt-in, brightness, off, release, validation and failure checks passed");
 
 var sdk=new ReconnectingRgb();
-var lamp=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRecovery"+Guid.NewGuid().ToString("N")),sdk,()=>{});
+var lamp=new VendorLight(Path.Combine(Path.GetTempPath(),"DeskLinkRecovery"+Guid.NewGuid().ToString("N")),sdk,()=>{},fadeMs:0);
 try {
     await lamp.Enable(true);
     Check(await lamp.Command("""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""",()=>true)==204);
@@ -437,7 +437,7 @@ Console.WriteLine("iCUE recovery, quick restart, device arrival, pending command
 
 var bootFlag=Path.Combine(Path.GetTempPath(),"DeskLinkBoot"+Guid.NewGuid().ToString("N"));
 var cold=new ReconnectingRgb();
-VendorLight Restart()=>new(bootFlag,cold,()=>{});
+VendorLight Restart()=>new(bootFlag,cold,()=>{},fadeMs:0);
 var boot=Restart();
 try {
     await boot.Enable(true);
@@ -448,7 +448,7 @@ try {
     await boot.Close();
     cold.Online=false;
     var rgbReady=new TaskCompletionSource();
-    boot=new(bootFlag,cold,()=>{},rgbReady.Task);
+    boot=new(bootFlag,cold,()=>{},rgbReady.Task,fadeMs:0);
     await boot.Resume();
     await boot.Tick();
     Check(!cold.Listening && boot.State!.Controlled);
@@ -461,7 +461,7 @@ try {
     await boot.Tick();
     Check(cold.Last==0x320080);
     await boot.Close();
-    boot=new(bootFlag,cold,()=>{},new TaskCompletionSource().Task);
+    boot=new(bootFlag,cold,()=>{},new TaskCompletionSource().Task,fadeMs:0);
     await boot.Resume();
     await boot.Tick();
     Check(!cold.Listening);
@@ -528,7 +528,7 @@ using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {
 }
 var animDriver=new ReconnectingRgb();
 int notifications=0;
-var anim=new VendorLight(bootFlag+"-animation",animDriver,()=>notifications++);
+var anim=new VendorLight(bootFlag+"-animation",animDriver,()=>notifications++,fadeMs:0);
 try {
     await anim.Enable(true);
     await anim.Command("""{"state":"ON","effect":"cycle"}""",()=>true);
@@ -548,6 +548,47 @@ try {
     Check(anim.State!.Effect=="solid" && animDriver.Last==89);
 } finally {await anim.Enable(false);}
 Console.WriteLine("Rainbow tick, brightness, grid, wave transport, persistence and solid restore passed");
+
+Check(AuraDriver.BlendPacket(0x332211,1024,75).SequenceEqual(new byte[]{17,34,51,0,4,75}));
+var half=new LightFrame(0xff,0).Blend(new(0,100),0.5);
+Check(half==new LightFrame(128,50) && Rainbow.Overlay(half.Color,512,half.Wave)==0x8080);
+Check(Rainbow.Overlay(half.Color,0,half.Wave)==255);
+Check(new LightFrame(255,0).Blend(new(0xff0000,0),.5)==new LightFrame(0x800080,0));
+var fadeDriver=new ReconnectingRgb();
+var fadeLamp=new VendorLight(bootFlag+"-fade",fadeDriver,()=>{},fadeMs:400);
+try {
+    await fadeLamp.Enable(true);
+    await fadeLamp.Command("""{"state":"ON","color":{"r":255,"g":0,"b":0}}""",()=>true);
+    Check(fadeDriver.Last==0 && fadeLamp.State!.Color==255);
+    await Task.Delay(180);
+    Check(fadeDriver.Last is >0 and <255);
+    int prior=fadeDriver.Last!.Value;
+    await fadeLamp.Command("""{"state":"ON","color":{"r":0,"g":0,"b":255}}""",()=>true);
+    Check(fadeDriver.Last>=prior && fadeDriver.Last<256);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff0000);
+    int stable=fadeDriver.Writes;
+    await Task.Delay(100);
+    Check(fadeDriver.Writes==stable);
+    await fadeLamp.Command("""{"state":"OFF"}""",()=>true);
+    await Task.Delay(170);
+    Check(fadeDriver.Last is >0 and <0xff0000);
+    await Task.Delay(400);
+    Check(fadeDriver.Last==0);
+    await fadeLamp.Command("""{"state":"ON"}""",()=>true);
+    await fadeLamp.Close();
+    await fadeLamp.Resume();
+    await fadeLamp.Tick();
+    Check(fadeDriver.Last==0);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff0000);
+    fadeDriver.Revision++;
+    await fadeLamp.Tick();
+    Check(fadeDriver.Last==0);
+    await Task.Delay(550);
+    Check(fadeDriver.Last==0xff0000);
+} finally {await fadeLamp.Enable(false);}
+Console.WriteLine("Startup, reconnect, interruption, power, mixed wave and idle fade checks passed");
 
 sealed class ReconnectingRgb : IReconnectableRgb
 {

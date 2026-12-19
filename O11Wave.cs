@@ -61,7 +61,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
         } else {
             b[6]=53; b[8]=3; b[11]=(byte)row; b[13]=15;
             for(int col=0;col<16;col++) {
-                int rgb=uniform ?? Rainbow.Color(phase-Distance(row,col)*Rainbow.Turn/44,level);
+                int rgb=Rainbow.Overlay(uniform??0,phase-Distance(row,col)*Rainbow.Turn/44,level);
                 int n=14+3*col;
                 b[n]=(byte)rgb; b[n+1]=(byte)(rgb>>8); b[n+2]=(byte)(rgb>>16);
             }
@@ -99,7 +99,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
     {
         if(failed) throw new IOException();
         // Reassert a static frame after sleep or a late Synapse startup.
-        if(current is {Uniform:int color} && !await Paint(color,0,true)) throw new IOException();
+        if(current is {Uniform:int color,Level:0} && !await Paint(color,0,true)) throw new IOException();
     }
 
     // Use a private timer only while updating the case. Do not change the
@@ -148,7 +148,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                 if(complete) {
                     active=true;
                     request.Applied.TrySetResult(true);
-                    if(request.Uniform.HasValue) {
+                    if(request.Level==0) {
                         failures=0;
                         while(!stopping && ReferenceEquals(request,current)) changed.WaitOne();
                         next=clock.Elapsed.Ticks/10;

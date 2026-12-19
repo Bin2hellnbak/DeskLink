@@ -14,7 +14,7 @@ using Microsoft.Win32;
 sealed class AuraHost : ServiceBase
 {
     const string ServiceId="DeskLinkAura";
-    const string Pipe="DeskLink.Aura.RGB.2";
+    const string Pipe="DeskLink.Aura.RGB.3";
     const string ClassId="{05921124-5057-483E-A037-E9497B523590}";
     static readonly string Owner=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"owner.sid");
     readonly object gate=new object();
@@ -81,7 +81,7 @@ sealed class AuraHost : ServiceBase
         }
     }
 
-    // Fixed RGB or wave phase, brightness and mode only. No commands, filenames,
+    // Fixed RGB base, wave phase and brightness only. No commands, filenames,
     // assembly names, XML or device identifiers can come from the client.
     void RunSession(NamedPipeServerStream stream)
     {
@@ -91,16 +91,16 @@ sealed class AuraHost : ServiceBase
         var lights=new List<dynamic>();
         var offsets=new List<int>();
         byte mask=0;
-        var rgb=new byte[4];
+        var rgb=new byte[6];
         try {
             while(!stopping) {
-                for(int n=0;n<4;) {
-                    int count=stream.Read(rgb,n,4-n);
+                for(int n=0;n<rgb.Length;) {
+                    int count=stream.Read(rgb,n,rgb.Length-n);
                     if(count==0) return;
                     n+=count;
                 }
-                int phase=rgb[0] | rgb[1]<<8;
-                if(rgb[3]>1 || (rgb[3]==1 && (phase>=DeskLink.Rainbow.Turn || rgb[2]>100))) return;
+                int phase=rgb[3] | rgb[4]<<8;
+                if(phase>=DeskLink.Rainbow.Turn || rgb[5]>100) return;
                 if(sdk==null) {
                     // Use only the machine-installed ASUS COM server in the
                     // protected 64-bit Program Files tree. No private DLL copies.
@@ -130,7 +130,7 @@ sealed class AuraHost : ServiceBase
                 }
                 uint color=(uint)(rgb[0] | rgb[1]<<8 | rgb[2]<<16);
                 for(int j=0;j<lights.Count;j++)
-                    lights[j].Color=rgb[3]==0 ? color : (uint)DeskLink.Rainbow.Color(phase-offsets[j],rgb[2]);
+                    lights[j].Color=(uint)DeskLink.Rainbow.Overlay((int)color,phase-offsets[j],rgb[5]);
                 foreach(dynamic device in devices) device.Apply();
                 stream.WriteByte(mask);
                 stream.Flush();

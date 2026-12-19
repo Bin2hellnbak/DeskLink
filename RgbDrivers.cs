@@ -9,6 +9,7 @@ interface IRgbDriver
 {
     Task Set(int color);
     Task Frame(int phase,int level,bool wave)=>Set(Rainbow.Color(phase,level));
+    Task Mix(int color,int phase,int level)=>Set(Rainbow.Overlay(color,phase,level));
     Task Release();
     Task Check() => Task.CompletedTask;
 }
@@ -40,9 +41,11 @@ sealed class Chroma : IRgbDriver
     }
 
     public Task Set(int color)=>PaintAll(color,0,0,false);
-    public Task Frame(int phase,int level,bool wave)=>PaintAll(Rainbow.Color(phase,level),phase,level,wave);
+    public Task Frame(int phase,int level,bool wave)=>PaintAll(wave ? 0 : Rainbow.Color(phase,level),phase,level,wave);
 
-    internal static object Grid(string device,int phase,int level)
+    public Task Mix(int color,int phase,int level)=>PaintAll(color,phase,level,true);
+
+    internal static object Grid(string device,int phase,int level,int color=0)
     {
         var (rows,cols)=device switch {
             "keyboard"=>(6,22),"mouse"=>(9,7),"keypad"=>(4,5),"mousepad"=>(1,15),_=>(1,5)
@@ -52,7 +55,7 @@ sealed class Chroma : IRgbDriver
             grid[y]=new int[cols];
             for(int x=0;x<cols;x++) {
                 int offset=device=="mouse" ? y*Rainbow.Turn/rows : x*Rainbow.Turn/cols;
-                grid[y][x]=Rainbow.Color(phase-offset,level);
+                grid[y][x]=Rainbow.Overlay(color,phase-offset,level);
             }
         }
         return rows==1 ? grid[0] : grid;
@@ -85,7 +88,7 @@ sealed class Chroma : IRgbDriver
                 await EndSession();
                 await Task.Delay(150);
             }
-            if(await chassis.Paint(wave ? null : color,wave ? level : 0)) return;
+            if(await chassis.Paint(color,wave ? level : 0)) return;
             CloseCase();
             nextProbe=Environment.TickCount64+30000;
         }
@@ -93,7 +96,7 @@ sealed class Chroma : IRgbDriver
         async Task<bool> Paint(string device)
         {
             string effect=wave ? (device=="mouse" ? "CHROMA_CUSTOM2" : "CHROMA_CUSTOM") : "CHROMA_STATIC";
-            object param=wave ? Grid(device,phase,level) : new {color};
+            object param=wave ? Grid(device,phase,level,color) : new {color};
             using var reply=await Client.PutAsJsonAsync(session+"/"+device,new {effect,param});
             if(!reply.IsSuccessStatusCode) return false;
             var result=await reply.Content.ReadFromJsonAsync<JsonElement>();
@@ -200,7 +203,8 @@ sealed class Icue : IReconnectableRgb
     long rescan;
 
     public Task Set(int color)=>Write(color,0,0,false);
-    public Task Frame(int phase,int level,bool wave)=>Write(Rainbow.Color(phase,level),phase,level,wave);
+    public Task Frame(int phase,int level,bool wave)=>Write(wave ? 0 : Rainbow.Color(phase,level),phase,level,wave);
+    public Task Mix(int color,int phase,int level)=>Write(color,phase,level,true);
 
     async Task Write(int color,int phase,int level,bool wave)
     {
@@ -221,7 +225,7 @@ sealed class Icue : IReconnectableRgb
             foreach(var layout in layouts) {
                 var leds=layout.Leds;
                 for(int j=0;j<leds.Length;j++) {
-                    int rgb=wave ? Rainbow.Color(phase-layout.Offsets[j],level) : color;
+                    int rgb=wave ? Rainbow.Overlay(color,phase-layout.Offsets[j],level) : color;
                     leds[j].R=(byte)rgb;
                     leds[j].G=(byte)(rgb>>8);
                     leds[j].B=(byte)(rgb>>16);
@@ -305,4 +309,3 @@ sealed class Icue : IReconnectableRgb
         return Task.CompletedTask;
     }
 }
-
