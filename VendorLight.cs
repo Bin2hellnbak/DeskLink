@@ -49,6 +49,46 @@ readonly record struct LightFrame(int Color,int Wave)
 
 sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? startup=null,int fadeMs=750)
 {
+    public RgbDevices? Devices {get;}=LoadDevices(driver,flag);
+    static RgbDevices? LoadDevices(IRgbDriver driver,string flag)
+    {
+        if(driver is not IDeviceDriver owner) return null;
+        owner.Devices.Open(flag+".devices.json");
+        return owner.Devices;
+    }
+
+    public async Task Rescan()
+    {
+        await gate.WaitAsync();
+        try {
+            if(!enabled || monitor==null || suspended) return;
+            if(driver is Chroma chroma) {
+                chroma.Invalidate();
+                try {await chroma.Check();return;} catch {}
+            }
+            if(driver is Icue icue) icue.RescanAfterSleep();
+            else await driver.Release();
+            ResetOutput();
+            appliedRevision=null;
+            retryAt=0;
+            await RefreshDriver();
+        } finally {gate.Release();}
+    }
+
+    public async Task SelectDevice(RgbDevice? device=null,bool on=false)
+    {
+        await gate.WaitAsync();
+        try {
+            if(device!=null) Devices!.Set(device,on);
+            if(!enabled || monitor==null || appliedRevision==null) return;
+            try {await Write(suspended?default:shown,Environment.TickCount64);}
+            catch {
+                if(driver is not IReconnectableRgb) try {await driver.Release();} catch {}
+                Waiting();
+            }
+        } finally {gate.Release();}
+    }
+
     readonly SemaphoreSlim gate=new(1);
     volatile bool enabled=File.Exists(flag);
     volatile RgbState state=new();

@@ -7,6 +7,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+#if !TESTING
 using System.ServiceProcess;
 using System.Threading;
 using Microsoft.Win32;
@@ -14,7 +15,7 @@ using Microsoft.Win32;
 sealed class AuraHost : ServiceBase
 {
     const string ServiceId="DeskLinkAura";
-    const string Pipe="DeskLink.Aura.RGB.3";
+    const string Pipe="DeskLink.Aura.RGB.4";
     const string ClassId="{05921124-5057-483E-A037-E9497B523590}";
     static readonly string Owner=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"owner.sid");
     readonly object gate=new object();
@@ -81,63 +82,105 @@ sealed class AuraHost : ServiceBase
         }
     }
 
-    // Fixed RGB base, wave phase and brightness only. No commands, filenames,
-    // assembly names, XML or device identifiers can come from the client.
+    // Read a fixed greeting, then only fixed-size RGB frames with a selection
+    // bitmap. Indices always refer to this connection's own inventory.
     void RunSession(NamedPipeServerStream stream)
     {
         dynamic sdk=null;
-        bool owned=false;
-        var devices=new List<dynamic>();
-        var lights=new List<dynamic>();
-        var offsets=new List<int>();
-        byte mask=0;
-        var rgb=new byte[6];
+        var input=new BinaryReader(stream);
+        var output=new BinaryWriter(stream);
         try {
-            while(!stopping) {
-                for(int n=0;n<rgb.Length;) {
-                    int count=stream.Read(rgb,n,rgb.Length-n);
-                    if(count==0) return;
-                    n+=count;
-                }
+            try {if(input.ReadUInt32()!=0x34424C44u) return;} catch(EndOfStreamException){return;}
+            string expected=Path.Combine(Environment.GetEnvironmentVariable("ProgramW6432"),
+                "ASUS","AuraSDK","AuraSdk_x86.dll");
+            string registered=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\"+
+                ClassId+@"\InprocServer32","",null) as string;
+            if(!String.Equals(registered,expected,StringComparison.OrdinalIgnoreCase) ||
+               !File.Exists(expected)) return;
+            sdk=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(ClassId),true));
+            AuraFrames.Run(input,output,(object)sdk,()=>stopping);
+        } finally {
+            if(sdk!=null) Marshal.FinalReleaseComObject(sdk);
+        }
+    }
+}
+#endif
+
+static class AuraFrames
+{
+    sealed class Target
+    {
+        public dynamic Device=new object();
+        public uint Kind;
+        public string Name=String.Empty;
+        public readonly List<dynamic> Lights=new List<dynamic>();
+        public int Width;
+        public bool Active;
+    }
+
+    internal static void Run(BinaryReader input,BinaryWriter output,dynamic sdk,Func<bool> stopping)
+    {
+        bool owned=false;
+        var devices=new List<Target>();
+        try {
+            foreach(dynamic device in sdk.Enumerate(0u)) {
+                if(stopping() || devices.Count>=64) break;
+                try {
+                    uint kind=(uint)device.Type;
+                    int count=(int)device.Lights.Count;
+                    if(kind==0 || count<1 || count>2048) continue;
+                    var t=new Target {Device=device,Kind=kind,Name=""};
+                    try {t.Name=(string)device.Name??"";} catch {}
+                    try {
+                        int w=(int)device.Width,h=(int)device.Height;
+                        if(w>1 && h>1 && w<=count && h<=count && (long)w*h==count) t.Width=w;
+                    } catch {}
+                    foreach(dynamic led in device.Lights) {
+                        if(t.Lights.Count>=count) break;
+                        t.Lights.Add(led);
+                    }
+                    if(t.Lights.Count==count) devices.Add(t);
+                } catch { /* An unsupported device must not hide the others. */ }
+            }
+            output.Write((byte)devices.Count);
+            foreach(var target in devices) {
+                var name=System.Text.Encoding.UTF8.GetBytes(target.Name.Substring(0,Math.Min(60,target.Name.Length)));
+                output.Write(target.Kind);
+                output.Write((ushort)target.Lights.Count);
+                output.Write((byte)name.Length);
+                output.Write(name);
+            }
+            output.Flush();
+            if(devices.Count==0) return;
+            while(!stopping()) {
+                byte[] rgb=input.ReadBytes(14);
+                if(rgb.Length!=14) return;
                 int phase=rgb[3] | rgb[4]<<8;
                 if(phase>=DeskLink.Rainbow.Turn || rgb[5]>100) return;
-                if(sdk==null) {
-                    // Use only the machine-installed ASUS COM server in the
-                    // protected 64-bit Program Files tree. No private DLL copies.
-                    string expected=Path.Combine(Environment.GetEnvironmentVariable("ProgramW6432"),
-                        "ASUS","AuraSDK","AuraSdk_x86.dll");
-                    string registered=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\"+
-                        ClassId+@"\InprocServer32","",null) as string;
-                    if(!String.Equals(registered,expected,StringComparison.OrdinalIgnoreCase) ||
-                       !File.Exists(expected)) return;
-                    sdk=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(ClassId),true));
-                    foreach(dynamic device in sdk.Enumerate(0u)) {
-                        uint type=(uint)device.Type;
-                        if(type!=65536 && type!=131072) continue;
-                        if(device.Lights.Count<1 || device.Lights.Count>512) continue;
-                        int index=0, count=(int)device.Lights.Count;
-                        foreach(dynamic led in device.Lights) {
-                            lights.Add(led);
-                            offsets.Add(index++*DeskLink.Rainbow.Turn/count);
-                        }
-                        devices.Add(device);
-                        mask|=(byte)(type==65536?1:2);
-                    }
-                    // Never replace the fallback with a partial connection.
-                    if(mask!=3 || stopping) return;
-                    sdk.SwitchMode();
-                    owned=true;
+                ulong mask=BitConverter.ToUInt64(rgb,6);
+                if(devices.Count<64 && (mask>>devices.Count)!=0) return;
+                if(!owned && mask!=0) {sdk.SwitchMode();owned=true;}
+                int color=rgb[0] | rgb[1]<<8 | rgb[2]<<16;
+                ulong applied=0;
+                for(int i=0;i<devices.Count;i++) {
+                    var target=devices[i];
+                    bool enabled=(mask&(1UL<<i))!=0;
+                    if(!enabled && !target.Active) continue;
+                    try {
+                        int size=target.Width>0?target.Width:target.Lights.Count;
+                        for(int j=0;j<target.Lights.Count;j++)
+                            target.Lights[j].Color=enabled?(uint)DeskLink.Rainbow.Overlay(color,phase-(j%size)*DeskLink.Rainbow.Turn/size,rgb[5]):0u;
+                        target.Device.Apply();
+                        target.Active=enabled;
+                        if(enabled) applied|=1UL<<i;
+                    } catch { /* Return the successful subset. */ }
                 }
-                uint color=(uint)(rgb[0] | rgb[1]<<8 | rgb[2]<<16);
-                for(int j=0;j<lights.Count;j++)
-                    lights[j].Color=(uint)DeskLink.Rainbow.Overlay((int)color,phase-offsets[j],rgb[5]);
-                foreach(dynamic device in devices) device.Apply();
-                stream.WriteByte(mask);
-                stream.Flush();
+                if(owned && mask==0) {sdk.ReleaseControl(0u);owned=false;}
+                output.Write(applied);
+                output.Flush();
             }
         } finally {
             if(owned) try {sdk.ReleaseControl(0u);} catch {}
-            if(sdk!=null) Marshal.FinalReleaseComObject(sdk);
         }
     }
 }

@@ -37,7 +37,7 @@ public partial class App : Application
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
-        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.Profiles.Changed,bridge.PowerChanged,bridge.SessionChanged);
+        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.DevicesChanged,bridge.PowerChanged,bridge.SessionChanged);
         bridge.Notice.Register(bridge.Countdown);
         cancel=new();
         var queue=window.DispatcherQueue;
@@ -308,13 +308,52 @@ public partial class App : Application
                 control.IsEnabled=false;
                 try {
                     bool value=control.IsOn;
-                    await Task.Run(()=>light.Enable(value));
+                    await Task.Run(()=>bridge.SetVendor(light,value));
                     Refresh();
                 }
                 catch {control.IsOn=light.Enabled;status.Text="Could not save lighting settings.";}
                 finally {control.IsEnabled=true;}
             };
             lighting.Children.Add(item);
+            if(light.Devices is not { } devices) return;
+            var list=new StackPanel {Spacing=6};
+            var picker=new Expander {Content=list,HorizontalAlignment=HorizontalAlignment.Stretch,
+                HorizontalContentAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(12,0,0,4)};
+            string? signature=null;
+            void UpdateList()
+            {
+                picker.Visibility=light.Enabled?Visibility.Visible:Visibility.Collapsed;
+                if(!light.Enabled) return;
+                var items=devices.Items;
+                var next=light.State?.Controlled+"|"+string.Join("|",items.Select(d=>d.Key+devices.Enabled(d)+devices.Conflict(d)+d.Detail));
+                if(next==signature) return;
+                signature=next;
+                list.Children.Clear();
+                picker.Header=items.Length==0?"Devices":$"Devices · {items.Count(devices.Enabled)} of {items.Length} selected";
+                if(items.Length==0) {
+                    list.Children.Add(Hint(light==bridge.Aura
+                        ? "Set PC RGB to discover devices. Individual switches require DeskLink Aura 2.20 or later."
+                        : "Set PC RGB to connect and discover lighting devices."));
+                }
+                if(light.State?.Controlled==true) {
+                    var rescan=new Button {Content="Refresh devices"};
+                    rescan.Click+=async (_,_)=>{
+                        rescan.IsEnabled=false;
+                        try {await Task.Run(light.Rescan);}
+                        catch {status.Text="Could not refresh lighting devices.";}
+                        finally {rescan.IsEnabled=true;Refresh();}
+                    };
+                    list.Children.Add(rescan);
+                }
+                foreach(var d in items) {
+                    if(devices.Conflict(d) is string reason) list.Children.Add(Labels(d.Name,reason));
+                    else Option(list,d.Name,d.Detail,()=>devices.Enabled(d),
+                        on=>Task.Run(()=>light.SelectDevice(d,on)));
+                }
+            }
+            sections.Add(UpdateList);
+            UpdateList();
+            lighting.Children.Add(picker);
         }
         AddLighting("Corsair iCUE",bridge.Corsair);
         AddLighting("Razer Chroma",bridge.Razer);

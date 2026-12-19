@@ -578,6 +578,7 @@ foreach(int solid in new[]{0,0xFF3300,0x0080FF}) {
         }
     }
 }
+await DeviceChecks.Run();
 var keys=(int[][])Chroma.Grid("keyboard",0,100);
 Check(keys.Length==6 && keys[0].Length==22 && keys[0].Distinct().Count()==22 && keys[0].SequenceEqual(keys[5]));
 using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {

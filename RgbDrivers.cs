@@ -14,10 +14,21 @@ interface IRgbDriver
     Task Check() => Task.CompletedTask;
 }
 
-sealed class Chroma : IRgbDriver
+sealed class Chroma : IRgbDriver,IDeviceDriver
 {
     const string Endpoint="http://localhost:54235/razer/chromasdk";
-    static readonly string[] Devices=["keyboard","mouse","headset","mousepad","keypad","chromalink"];
+    public RgbDevices Devices {get;}=new();
+    ChromaTarget[]? targets;
+    readonly HashSet<string> painted=[];
+    int changed;
+    public void Invalidate()=>Interlocked.Exchange(ref changed,1);
+    (int Color,int Phase,int Level,bool Wave) last;
+    async Task Scan()
+    {
+        var found=await ChromaDevices.Discover();
+        targets=found;
+        Devices.Publish(found.Select(x=>x.Device).ToArray());
+    }
     static readonly HttpClient Client=new(new HttpClientHandler {
         UseProxy=false,AllowAutoRedirect=false,UseCookies=false
     }) {Timeout=TimeSpan.FromSeconds(2),MaxResponseContentBufferSize=16384};
@@ -79,7 +90,7 @@ sealed class Chroma : IRgbDriver
             using var registration=await Client.PostAsJsonAsync(Endpoint,new {
                 title="DeskLink",description="Local RGB control",category="application",
                 author=new {name="DeskLink",contact="https://github.com/Bin2hellnbak/DeskLink"},
-                device_supported=Devices
+                device_supported=ChromaDevices.Channels
             });
             var info=await registration.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
             session=Validate(info.GetProperty("uri").GetString());
@@ -88,7 +99,18 @@ sealed class Chroma : IRgbDriver
 
     async Task PaintAll(int color,int phase,int level,bool wave)
     {
-        if(chassis==null && Environment.TickCount64>=nextProbe) {
+        last=(color,phase,level,wave);
+        if(targets==null) await Scan();
+        var routes=targets!;
+        bool hasCase=routes.Any(x=>x.Device==ChromaDevices.Case);
+        bool useCase=hasCase && Devices.Enabled(ChromaDevices.Case);
+        bool handled=false;
+        if(!useCase && chassis!=null) {
+            await chassis.Paint(0,0);
+            CloseCase();
+            nextProbe=0;
+        }
+        if(useCase && chassis==null && Environment.TickCount64>=nextProbe) {
             nextProbe=Environment.TickCount64+30000;
             try {chassis=await O11Wave.Open();} catch { /* Chroma fallback */ }
         }
@@ -102,25 +124,67 @@ sealed class Chroma : IRgbDriver
                     await Task.Delay(200); // let the initial Synapse reset settle
                 } catch { /* direct USB also works without the Chroma service */ }
             }
-            if(await chassis.Paint(color,wave ? level : 0)) return;
-            CloseCase();
-            nextProbe=Environment.TickCount64+30000;
+            handled=await chassis.Paint(color,wave ? level : 0);
+            if(!handled) {
+                CloseCase();
+                nextProbe=Environment.TickCount64+30000;
+            }
         }
-        if(session==null) await Register();
-        async Task<bool> Paint(string device)
+        // Keep the case-only path free of REST colour writes.
+        if(handled && routes.Length==1 && painted.Count==0) return;
+        if(session==null) {
+            if(!routes.Any(t=>Devices.Enabled(t.Device))) return;
+            try {await Register();} catch when(handled) {return;}
+        }
+        async Task<bool> Paint(ChromaTarget route)
         {
-            string effect=wave ? (device=="mouse" ? "CHROMA_CUSTOM2" : "CHROMA_CUSTOM") : "CHROMA_STATIC";
-            object param=wave ? Grid(device,phase,level,color) : new {color};
-            using var reply=await Client.PutAsJsonAsync(session+"/"+device,new {effect,param});
-            if(!reply.IsSuccessStatusCode) return false;
-            var result=await reply.Content.ReadFromJsonAsync<JsonElement>();
-            return result.GetProperty("result").GetInt32()==0;
+            var d=route.Device;
+            if(d==ChromaDevices.Case && (handled || !useCase)) return false;
+            string path=d==ChromaDevices.Case?"chromalink":d.Key;
+            if(!Devices.Enabled(d)) return false;
+            try {
+                string effect=wave ? (path=="mouse" ? "CHROMA_CUSTOM2" : "CHROMA_CUSTOM") : "CHROMA_STATIC";
+                object param=!wave ? new {color} : route.Specific
+                    ? ModelGrid(route.Rows,route.Columns,phase,level,color) : Grid(path,phase,level,color);
+                using var reply=await Client.PutAsJsonAsync(session+"/"+path,new {effect,param});
+                if(!reply.IsSuccessStatusCode) return false;
+                var result=await reply.Content.ReadFromJsonAsync<JsonElement>();
+                return result.GetProperty("result").GetInt32()==0;
+            } catch {return false;}
         }
-        if(!(await Task.WhenAll(Devices.Select(Paint))).Any(ok=>ok)) throw new IOException();
+        foreach(string old in painted.ToArray()) {
+            if(routes.Any(t=>t.Device.Key==old && Devices.Enabled(t.Device))) continue;
+            try {using var ignored=await Client.PutAsJsonAsync(session+"/"+old,new {effect="CHROMA_NONE"});} catch {}
+            painted.Remove(old);
+        }
+        if(!routes.Any(t=>Devices.Enabled(t.Device))) {await EndSession();return;}
+        var ok=await Task.WhenAll(routes.Select(Paint));
+        for(int i=0;i<ok.Length;i++) if(ok[i] && routes[i].Device!=ChromaDevices.Case) painted.Add(routes[i].Device.Key);
+        if(!handled && !ok.Any(v=>v)) throw new IOException();
+    }
+
+    internal static int[][] ModelGrid(int rows,int columns,int phase,int level,int color)
+    {
+        var grid=new int[rows][];
+        for(int y=0;y<rows;y++) {
+            grid[y]=new int[columns];
+            for(int x=0;x<columns;x++)
+                grid[y][x]=Rainbow.Overlay(color,phase-(columns>1?x*Rainbow.Turn/columns:y*Rainbow.Turn/rows),level);
+        }
+        return grid;
     }
 
     public async Task Check()
     {
+        if(Interlocked.Exchange(ref changed,0)!=0 && targets!=null) {
+            var previous=targets;
+            await Scan();
+            if(!previous.SequenceEqual(targets!)) {
+                nextProbe=0;
+                await PaintAll(last.Color,last.Phase,last.Level,last.Wave);
+            }
+        }
+        if(chassis==null && session==null) return;
         if(chassis!=null) {
             await chassis.Check();
             // Reacquire and repaint once if Synapse starts after DeskLink.
@@ -140,6 +204,8 @@ sealed class Chroma : IRgbDriver
 
     public async Task Release()
     {
+        targets=null;
+        painted.Clear();
         bool direct=DirectCase;
         CloseCase();
         nextProbe=0;
@@ -165,8 +231,9 @@ interface IReconnectableRgb : IRgbDriver
     int Revision {get;}
 }
 
-sealed class Icue : IReconnectableRgb
+sealed class Icue : IReconnectableRgb,IDeviceDriver
 {
+    public RgbDevices Devices {get;}=new();
     const string Dll="iCUESDK.x64_2019.dll";
     const string Digest="D72FD819B91FD1D3B0C3DB2EA17A47DCFE3B38E26269AA967ECFEE10D2E93884";
     [StructLayout(LayoutKind.Sequential,Size=396)]
@@ -229,7 +296,7 @@ sealed class Icue : IReconnectableRgb
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
-    sealed record Layout(int DeviceIndex,Led[] Leds,int[] Offsets);
+    sealed record Layout(int DeviceIndex,Led[] Leds,int[] Offsets,RgbDevice Target) { public bool Active; }
     readonly List<Layout> layouts=[];
     readonly Device[] devices=new Device[64];
     int layoutRevision=-1;
@@ -257,14 +324,21 @@ sealed class Icue : IReconnectableRgb
             }
             foreach(var layout in layouts) {
                 var leds=layout.Leds;
+                bool include=Devices.Enabled(layout.Target);
+                if(!include && !layout.Active) {
+                    if(devices[layout.DeviceIndex].Type==128) memorySession=current;
+                    applied++;continue;
+                }
                 for(int j=0;j<leds.Length;j++) {
                     int rgb=wave ? Rainbow.Overlay(color,phase-layout.Offsets[j],level) : color;
+                    leds[j].A=include?(byte)255:(byte)0;
                     leds[j].R=(byte)rgb;
                     leds[j].G=(byte)(rgb>>8);
                     leds[j].B=(byte)(rgb>>16);
                 }
                 nint id=handle.AddrOfPinnedObject()+layout.DeviceIndex*Marshal.SizeOf<Device>()+4;
                 if(CorsairSetLedColors(id,leds.Length,leds)==0) {
+                    layout.Active=include;
                     applied++;
                     if(devices[layout.DeviceIndex].Type==128) memorySession=current;
                 } else rescan=Math.Min(rescan,Environment.TickCount64+2000);
@@ -297,11 +371,12 @@ sealed class Icue : IReconnectableRgb
         int filter=-1;
         if(CorsairGetDevices(ref filter,devices.Length,devices,out int count)!=0 || count is <1 or >64)
             throw new IOException();
+        // iCUE 4.0.84 rejects a larger capacity even for small devices.
         var positions=new Position[512];
+        var found=new List<RgbDevice>();
         for(int i=0;i<count;i++)
             {
-                // Mainboard and graphics lighting are managed separately via Aura.
-                if(devices[i].Type is 512 or 1024) continue;
+
                 nint id=handle.AddrOfPinnedObject()+i*Marshal.SizeOf<Device>()+4;
                 if(CorsairGetLedPositions(id,positions.Length,positions,out int length)!=0 || length is <1 or >512) continue;
                 // Follow physical coordinates, including reversed strips. On DIMMs
@@ -322,8 +397,23 @@ sealed class Icue : IReconnectableRgb
                         (w>=h ? x : y)*0.95;
                     offsets[j]=(int)(fraction*Rainbow.Turn)%Rainbow.Turn;
                 }
-                layouts.Add(new(i,leds,offsets));
+                string Field(int offset) {
+                    var bytes=new byte[128];
+                    Marshal.Copy(id+offset,bytes,0,128);
+                    int end=Array.IndexOf(bytes,(byte)0);
+                    return System.Text.Encoding.UTF8.GetString(bytes,0,end<0?128:end).Trim();
+                }
+                string name=RgbDevices.Clean(Field(256));
+                if(name.Length==0) name="iCUE device";
+                uint type=devices[i].Type;
+                string serial=Field(128);
+                string key=RgbDevices.Id(type+"|"+name+"|"+(serial.Length==0?Field(0):serial));
+                found.Add(new(key,name,length==1?"1 LED":length+" LEDs",type));
+                layouts.Add(new(i,leds,offsets,found[^1]));
             }
+        var numbered=RgbDevices.Number(found);
+        for(int i=0;i<layouts.Count;i++) layouts[i]=layouts[i] with {Target=numbered[i]};
+        Devices.Publish(numbered);
     }
 
     public Task Release()

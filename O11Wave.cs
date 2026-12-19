@@ -22,9 +22,6 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
     public static async Task<O11Wave?> Open()
     {
         var hids=await DeviceInformation.FindAllAsync("System.Devices.InterfaceClassGuid:=\"{4D1E55B2-F16F-11CF-88CB-001111000030}\"");
-        // Do not displace other Chroma devices in a multi-device setup.
-        if(hids.Any(h=>h.Id.StartsWith(@"\\?\HID#VID_1532&",StringComparison.OrdinalIgnoreCase)
-            && !h.Id.Contains("&PID_0F13&",StringComparison.OrdinalIgnoreCase))) return null;
         var id=hids.FirstOrDefault(h=>h.Id.StartsWith(@"\\?\HID#VID_1532&PID_0F13&MI_02#",StringComparison.OrdinalIgnoreCase))?.Id;
         if(id==null) return null;
         var handle=CreateFile(id,0,3,0,3,0,0);

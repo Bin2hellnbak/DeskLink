@@ -11,8 +11,45 @@ namespace DeskLink;
 
 // Isolate slow or unavailable ASUS service calls from the tray and HTTPS server.
 // Inherited anonymous pipes carry only RGB integers and device status.
-sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
+sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDriver
 {
+    public RgbDevices Devices {get;}=new();
+    public static string Label(uint kind)=>kind switch {
+        0x11000=>"LED strip",0x12000=>"All-in-one PC",0x91000=>"Mouse mat",_=> (kind>>16) switch {
+            1=>"Motherboard",2=>"GPU",3=>"Display",4=>"Headset",5=>"Microphone",6=>"Storage",
+            7=>"Memory",8=>"Keyboard",9=>"Mouse",11=>"Case",12=>"Projector",13=>"Cooler",_=>"Aura device"}
+    };
+
+    internal static async Task<RgbDevice[]> Inventory(Stream stream,CancellationToken stop)
+    {
+        var bytes=new byte[256];
+        await stream.ReadExactlyAsync(bytes.AsMemory(0,1),stop);
+        int count=bytes[0];
+        if(count is 0 or >64) throw new IOException();
+        var items=new RgbDevice[count];
+        for(int i=0;i<count;i++) {
+            await stream.ReadExactlyAsync(bytes.AsMemory(0,7),stop);
+            uint kind=BitConverter.ToUInt32(bytes);
+            int leds=BitConverter.ToUInt16(bytes,4),len=bytes[6];
+            if(kind==0 || leds is 0 or >2048 || len>240) throw new IOException();
+            await stream.ReadExactlyAsync(bytes.AsMemory(0,len),stop);
+            string name=RgbDevices.Clean(System.Text.Encoding.UTF8.GetString(bytes,0,len)).Trim();
+            string label=Label(kind);
+            if(name.Length==0) name=label;
+            items[i]=new(RgbDevices.Id(kind+"|"+name),name,label+" · "+leds+" LEDs",kind,
+                kind!=0x11000 && (kind>>16)!=7);
+        }
+        return RgbDevices.Number(items);
+    }
+
+    internal static byte[] SelectedPacket(int color,int phase,int level,ulong mask)
+    {
+        var data=new byte[14];
+        BlendPacket(color,phase,level).CopyTo(data,0);
+        BitConverter.TryWriteBytes(data.AsSpan(6),mask);
+        return data;
+    }
+
     Process? worker;
     readonly record struct Output(int Color,int Phase=0,int Level=0);
     Channel<Output>? updates;
@@ -92,11 +129,14 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
         }
         static NamedPipeClientStream Pipe(int version)=>new(".","DeskLink.Aura.RGB."+version,PipeDirection.InOut,
             PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous);
+        using var multi=Pipe(4);
+        RgbDevice[]? inventory=null;
         using var blend=Pipe(3);
         using var modern=Pipe(2);
         using var legacy=Pipe(1);
         var direct=blend;
         bool cold=true;
+        ulong lastMask=0,lastAck=0;
         try {
             if(tryDirect) {
                 status="Connecting to direct Aura";
@@ -105,7 +145,10 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
                     // session can take over a second while Aura releases COM.
                     int timeout=reconnectBlend ? 5500 : 500;
                     reconnectBlend=false;
-                    try {await blend.ConnectAsync(timeout,stop);}
+                    try {
+                        try {await multi.ConnectAsync(timeout,stop);direct=multi;}
+                        catch(TimeoutException) {await blend.ConnectAsync(500,stop);}
+                    }
                     catch(TimeoutException) {
                         direct=modern;
                         try {await modern.ConnectAsync(400,stop);}
@@ -127,6 +170,31 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
                     using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
                     timeout.CancelAfter(cold ? 45000 : 2000);
                     try {
+                        if(direct==multi) {
+                            reconnectBlend=true;
+                            if(inventory==null) {
+                                await direct.WriteAsync(new byte[]{68,76,66,52},timeout.Token);
+                                inventory=await Inventory(direct,timeout.Token);
+                                Devices.Publish(inventory);
+                            }
+                            ulong mask=RgbDevices.Mask(inventory,Devices.Enabled);
+                            await direct.WriteAsync(SelectedPacket(value.Color,value.Phase,value.Level,mask),timeout.Token);
+                            var response=new byte[8];
+                            await direct.ReadExactlyAsync(response,timeout.Token);
+                            ulong ack=BitConverter.ToUInt64(response);
+                            if((ack & ~mask)!=0 || (mask!=0 && ack==0)) throw new IOException();
+                            if(cold || mask!=lastMask || ack!=lastAck) {
+                                lastMask=mask;lastAck=ack;
+                                var selected=inventory.Where((d,i)=>(ack&(1UL<<i))!=0).ToArray();
+                                status=ack==0?"Direct · No devices selected":
+                                    ack!=mask?"Direct · Some devices unavailable":
+                                    selected.Length==2 && selected.Any(d=>d.Kind==65536) && selected.Any(d=>d.Kind==131072)
+                                    ?"Direct · Motherboard + GPU":"Direct · "+selected.Length+" connected";
+                            }
+                            cold=false;
+                            return;
+                        }
+                        if(Devices.HasOverrides) throw new IOException();
                         if(direct==blend) {
                             reconnectBlend=true;
                             await direct.WriteAsync(BlendPacket(value.Color,value.Phase,value.Level),timeout.Token);
@@ -147,6 +215,8 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
                         tryDirect=false;
                     }
                 }
+                // Never let a legacy whole-profile write bypass device exclusions.
+                if(Devices.HasOverrides || inventory!=null) throw new IOException();
                 worker??=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--aura-worker"){
                     UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
                     WorkingDirectory=AppContext.BaseDirectory

@@ -198,6 +198,20 @@ sealed class Bridge
         finally {gate.Release();}
     }
     readonly SessionLighting lighting;
+    readonly Chroma chroma=new();
+    public void DevicesChanged()
+    {
+        chroma.Invalidate();
+        Profiles.Changed();
+    }
+
+    public async Task SetVendor(VendorLight light,bool value)
+    {
+        await light.Enable(value);
+        foreach(var other in new[]{Corsair,Aura})
+            if(other!=light && other.Enabled) await other.SelectDevice();
+    }
+
     public VendorLight Corsair {get;}
     public VendorLight Razer {get;}
     public VendorLight Aura {get;}
@@ -218,8 +232,11 @@ sealed class Bridge
         Profiles=new(Folder,media.Signal);
         var icue=new Icue();
         Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal,rgbReady.Task);
-        Razer=new(Path.Combine(Folder,"chroma.enabled"),new Chroma(),media.Signal,rgbReady.Task);
+        Razer=new(Path.Combine(Folder,"chroma.enabled"),chroma,media.Signal,rgbReady.Task);
         Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal,rgbReady.Task);
+        icue.Devices.Conflict=d=>Aura.Enabled && d.Kind is (512 or 1024) ? "Managed by Aura" :
+            RgbDevices.Reserved(d,false,Razer.Enabled);
+        Aura.Devices!.Conflict=d=>RgbDevices.Reserved(d,Corsair.Enabled,Razer.Enabled);
         lighting=new(WindowsSession.Locked,Corsair,Razer,Aura);
     }
 
