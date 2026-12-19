@@ -5,18 +5,22 @@ from . import DeskEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([
-        AudioOutput(entry.runtime_data, "audio_output", "Audio output"),
-        DisplayProfile(entry.runtime_data, "display_profile", "Display profile"),
-    ])
+    entry.runtime_data.platform(entry, async_add_entities, "select",
+                                (AudioOutput, "audio_output", "Audio output"),
+                                (DisplayProfile, "display_profile", "Display profile"))
 
 
 class AudioOutput(DeskEntity, SelectEntity):
     _attr_icon = "mdi:speaker"
 
     @property
+    def output(self):
+        data = self.coordinator.data
+        return data.get("audioOutput") or data.get("media") or {}
+
+    @property
     def value(self):
-        return (self.coordinator.data.get("media") or {}).get("sources") or None
+        return self.output.get("sources") or None
 
     @property
     def options(self):
@@ -24,12 +28,13 @@ class AudioOutput(DeskEntity, SelectEntity):
 
     @property
     def current_option(self):
-        current = (self.coordinator.data.get("media") or {}).get("source")
+        current = self.output.get("source")
         return current if current in self.options else None
 
     async def async_select_option(self, option):
         if option in self.options:
-            await self.send("media/source", {"value": option})
+            path = "audio/output" if "exposure" in self.coordinator.data else "media/source"
+            await self.send(path, {"value": option})
 
 
 class DisplayProfile(DeskEntity, SelectEntity):

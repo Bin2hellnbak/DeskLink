@@ -12,7 +12,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 TURN_ON_EVENT = "desklink_turn_on_requested"
-PLATFORMS = ["sensor", "light", "media_player", "select"]
+PLATFORMS = ["sensor", "light", "media_player", "select", "button"]
 
 
 class Offline(HomeAssistantError):
@@ -51,6 +51,8 @@ class Api:
             ) as response:
                 if response.status == 401:
                     raise AccessDenied("Pair DeskLink again")
+                if response.status == 409 and path.startswith("commands/"):
+                    raise HomeAssistantError("Check DeskLink for a pending command or blocked notification")
                 if response.status == 409 and path == "media/shutdown":
                     raise HomeAssistantError("Shutdown was not scheduled. Check DeskLink notifications in Windows and close any notification preview.")
                 if response.status == 409 and path == "display/profile":
@@ -91,6 +93,30 @@ class Coordinator(DataUpdateCoordinator):
         self.device = DeviceInfo(identifiers={("desklink", self.uid)}, name=entry.title,
                                  manufacturer="DeskLink", model="Windows PC")
 
+    def platform(self, entry, add, domain, *specs):
+        """Change entity membership only for explicit PC settings, never on loss of connectivity."""
+        previous = {}
+
+        def sync():
+            additions = []
+            for factory, key, name in specs:
+                enabled = self.exposure.get(key, domain != "button")
+                if previous.get(key) == enabled:
+                    continue
+                previous[key] = enabled
+                if enabled:
+                    additions.append(factory(self, key, name))
+                elif key in self.exposure:
+                    registry = er.async_get(self.hass)
+                    entity_id = registry.async_get_entity_id(domain, "desklink", f"{self.uid}_{key}")
+                    if entity_id and registry.async_get(entity_id).config_entry_id == entry.entry_id:
+                        registry.async_remove(entity_id)
+            if additions:
+                add(additions)
+
+        entry.async_on_unload(self.async_add_listener(sync))
+        sync()
+
     async def listen(self):
         # The PC holds this request only until a change or a short heartbeat.
         while True:
@@ -108,6 +134,7 @@ class Coordinator(DataUpdateCoordinator):
     async def _async_setup(self):
         saved = await self.preference.async_load() or {}
         self.media_enabled = saved.get("enabled", True)
+        self.exposure = saved.get("exposure", {})
         self.rgb_lock = asyncio.Lock()
         self.rgb = saved.get("rgb", {})
         self.pending = saved.get("pending")
@@ -115,6 +142,8 @@ class Coordinator(DataUpdateCoordinator):
 
     def _preferences(self):
         result = {"enabled": self.media_enabled}
+        if self.exposure:
+            result["exposure"] = self.exposure
         if self.rgb:
             result["rgb"] = self.rgb
         if self.pending:
@@ -123,6 +152,8 @@ class Coordinator(DataUpdateCoordinator):
 
     def _offline(self):
         data = {"media": {"state": "off"} if self.media_enabled else None}
+        if self.exposure:
+            data["exposure"] = self.exposure
         for key, value in self.rgb.items():
             data[key] = dict(value, enabled=False)
             if self.pending:
@@ -187,9 +218,11 @@ class Coordinator(DataUpdateCoordinator):
 
         self.online = True
         self.update_interval = timedelta(seconds=25 if "revision" in state else 5)
-        enabled = state.get("shutdown", state.get("media") is not None)
+        exposure = state.get("exposure", {})
+        enabled = exposure.get("media", state.get("shutdown", state.get("media") is not None))
         rgb = {key: state[key] for key in ("icue", "chroma", "aura", "light") if state.get(key) is not None}
-        immediate = replay or enabled != self.media_enabled or rgb.keys() != self.rgb.keys()
+        immediate = replay or enabled != self.media_enabled or rgb.keys() != self.rgb.keys() or exposure != self.exposure
+        self.exposure = exposure
         changed = rgb != self.rgb
         self.media_enabled, self.rgb = enabled, rgb
         if immediate:

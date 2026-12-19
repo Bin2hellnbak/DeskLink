@@ -1,13 +1,18 @@
 namespace DeskLink;
 
+enum PowerAction { Shutdown, Restart, Sleep }
+
 // Keep Windows out of the countdown. A nonzero shutdown.exe timeout implies /f.
 sealed class ShutdownCountdown
 {
     readonly object gate=new();
     readonly string file;
-    readonly Action shutdown;
+    readonly Action<PowerAction> executeAction;
+    PowerAction action;
+    bool viaPlayer;
+    public PowerAction Action {get {lock(gate) return action;}}
     readonly TimeProvider clock;
-    readonly Func<string,int,bool,bool> show;
+    readonly Func<string,int,bool,PowerAction,bool> show;
     readonly Action<string> remove;
     string? pending;
     Func<bool>? authorized;
@@ -18,13 +23,13 @@ sealed class ShutdownCountdown
     public int Seconds=>Volatile.Read(ref seconds);
     public bool Pending {get {lock(gate) return pending!=null;}}
 
-    public ShutdownCountdown(string folder,Func<string,int,bool,bool> show,Action<string> remove,
-        Action shutdown,TimeProvider? clock=null)
+    public ShutdownCountdown(string folder,Func<string,int,bool,PowerAction,bool> show,Action<string> remove,
+        Action<PowerAction> shutdown,TimeProvider? clock=null)
     {
         file=Path.Combine(folder,"shutdown-delay.txt");
         this.show=show;
         this.remove=remove;
-        this.shutdown=shutdown;
+        executeAction=shutdown;
         this.clock=clock??TimeProvider.System;
         try {
             if(int.TryParse(File.ReadAllText(file),out int saved) && saved is >=1 and <=Maximum) seconds=saved;
@@ -40,13 +45,15 @@ sealed class ShutdownCountdown
         Volatile.Write(ref seconds,value);
     }
 
-    public bool Request(Func<bool> allowed,bool test=false)
+    public bool Request(Func<bool> allowed,bool test=false,PowerAction command=PowerAction.Shutdown,bool player=false)
     {
         lock(gate)
         {
             if(closed || !allowed()) return false;
             // A retried HTTP request must not reset the timer or turn a preview into a shutdown.
-            if(pending!=null) return !preview && !test;
+            if(pending!=null) return !preview && !test && action==command && viaPlayer==player;
+            action=command;
+            viaPlayer=player;
             int delay=Seconds;
             var id=Guid.NewGuid().ToString("N");
             pending=id;
@@ -54,7 +61,7 @@ sealed class ShutdownCountdown
             authorized=allowed;
             try
             {
-                if(show(id,delay,test) && allowed())
+                if(show(id,delay,test,command) && allowed())
                 {
                     timer=clock.CreateTimer(_=>Finish(id,true),null,TimeSpan.FromSeconds(delay),Timeout.InfiniteTimeSpan);
                     return true;
@@ -83,7 +90,14 @@ sealed class ShutdownCountdown
             bool execute=proceed && !preview && !closed && authorized?.Invoke()==true;
             authorized=null;
             try {remove(id);} catch { }
-            if(execute) shutdown();
+            if(execute) executeAction(action);
+        }
+    }
+
+    public void CancelRevoked()
+    {
+        lock(gate) {
+            if(pending!=null && authorized?.Invoke()!=true) Finish(pending,false);
         }
     }
 

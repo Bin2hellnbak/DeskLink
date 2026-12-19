@@ -183,10 +183,11 @@ assert audio_player.sent == ("media/announce", b"sound")
 asyncio.run(audio_player.async_play_media("music", "/local/bell.wav", announce=True))
 assert audio_player.sent == ("media/announce", b"sound")
 source = (folder / "media_player.py").read_text(encoding="utf-8-sig")
+coord.async_add_listener = Mock()
 registry = dict(Player=lambda *args: args)
 exec(source[source.index("async def async_setup_entry"):source.index("class Player")], registry)
 entities = []
-asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
+asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord, async_on_unload=Mock()), entities.extend))
 assert entities == [(coord, "media", None)]
 picker = entity("select.py", "AudioOutput")
 picker.coordinator = SimpleNamespace(data={"media":{"sessions":["Automatic","Music"],"selection":"Automatic",
@@ -202,7 +203,7 @@ source = (folder / "select.py").read_text(encoding="utf-8-sig")
 registry = dict(AudioOutput=lambda *args: args, DisplayProfile=lambda *args: args)
 exec(source[source.index("async def async_setup_entry"):source.index("class AudioOutput")], registry)
 entities = []
-asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord), entities.extend))
+asyncio.run(registry["async_setup_entry"](None, SimpleNamespace(runtime_data=coord, async_on_unload=Mock()), entities.extend))
 assert entities == [(coord, "audio_output", "Audio output"), (coord, "display_profile", "Display profile")]
 profile = entity("select.py", "DisplayProfile")
 profile.coordinator = SimpleNamespace(data={})
@@ -228,4 +229,54 @@ except asyncio.CancelledError:
     pass
 coord.api.request.assert_awaited_once_with("changes?since=4")
 coord.async_refresh.assert_awaited_once()
+# Switches change membership without a config reload or a playback session.
+coord.online = True
+coord.uid = "pc"
+coord.hass = object()
+coord.exposure = {"media": True, "shutdown": False, "sleep": False, "restart": False}
+coord.data = {"exposure": coord.exposure, "shutdown": False}
+player.value = {"state": "idle"}
+assert player.supported_features & Feature.TURN_ON
+assert not player.supported_features & Feature.TURN_OFF
+listeners, buttons = [], []
+coord.async_add_listener = listeners.append
+entry = SimpleNamespace(entry_id="one", runtime_data=coord, async_on_unload=Mock())
+reg = SimpleNamespace(async_get_entity_id=lambda domain, platform, uid: "button.restart" if uid=="pc_restart" else None,
+                      async_get=lambda entity_id: SimpleNamespace(config_entry_id=entry.entry_id), async_remove=Mock())
+ns["er"] = SimpleNamespace(async_get=lambda hass: reg)
+
+class ButtonBase:
+    available = True
+    def __init__(self, coordinator, key, name):
+        self.coordinator, self.key = coordinator, key
+
+source = (folder / "button.py").read_text(encoding="utf-8-sig")
+env = dict(DeskEntity=ButtonBase, ButtonEntity=object, HomeAssistantError=RuntimeError)
+exec(source[source.index("async def async_setup_entry"):], env)
+asyncio.run(env["async_setup_entry"](None, entry, buttons.extend))
+assert not buttons
+reg.async_remove.reset_mock()
+coord.exposure.update(media=False, restart=True)
+listeners[0]()
+listeners[0]()
+assert len(buttons)==1
+coord.api.request.reset_mock()
+asyncio.run(buttons[0].async_press())
+coord.api.request.assert_awaited_once_with("commands/restart", {"confirm":True})
+coord.online = False
+listeners[0]()
+reg.async_remove.assert_not_called()
+assert buttons[0].value is None
+coord.online = True
+coord.exposure["restart"] = False
+listeners[0]()
+reg.async_remove.assert_called_once_with("button.restart")
+try:
+    asyncio.run(buttons[0].async_press())
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("Disabled button sent a command")
+coord.api.request.assert_awaited_once()
+print("Independent power buttons, revocation and entity changes passed")
 print("Primary entity, session selection, audio, announcements and live updates passed")

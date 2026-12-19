@@ -67,7 +67,7 @@ static class Outputs
         return (labels.Keys.ToArray(),labels.FirstOrDefault(pair=>pair.Value==current).Key);
     }
 
-    public static bool Select(string? label)
+    public static bool Select(string? label,Func<bool>? allowed=null)
     {
         if(string.IsNullOrWhiteSpace(label)) return false;
         using var devices=new MMDeviceEnumerator();
@@ -78,7 +78,7 @@ static class Outputs
         var policy=(IPolicyConfig)Activator.CreateInstance(type)!;
         try
         {
-            if(!Media.Enabled) return false;
+            if(!(allowed?.Invoke() ?? Media.Enabled)) return false;
             if(console!=id) policy.SetDefaultEndpoint(id,Role.Console);
             try { policy.SetDefaultEndpoint(id,Role.Multimedia); }
             catch {

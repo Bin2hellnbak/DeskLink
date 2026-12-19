@@ -78,10 +78,10 @@ try {
     var handler=new HttpClientHandler {UseProxy=false,ServerCertificateCustomValidationCallback=(_,cert,_,_)=>cert!.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256)==pair[0]};
     using var client=new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:48527/v1/")};
     Check((int)(await client.GetAsync("state")).StatusCode==401);
-    async Task<int> ShutdownRequest(string payload)
+    async Task<int> ShutdownRequest(string payload,string path="media/shutdown")
     {
         using var content=new StringContent(payload,System.Text.Encoding.UTF8,"application/json");
-        using var result=await client.PostAsync("media/shutdown",content);
+        using var result=await client.PostAsync(path,content);
         return (int)result.StatusCode;
     }
     const string confirmShutdown="""{"confirm":true}""";
@@ -92,6 +92,7 @@ try {
     }
     Check(await DisplayRequest("""{"value":"Not saved"}""")==401);
     Check(await ShutdownRequest(confirmShutdown)==401);
+    Check(await ShutdownRequest(confirmShutdown,"commands/shutdown")==401);
     Check(api.ShutdownRequests==0);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
     Check(await DisplayRequest("""{"value":"Not saved"}""")==409);
@@ -129,6 +130,44 @@ try {
     Check((int)(await client.PostAsync("media/up",null)).StatusCode==404);
     Check((int)(await client.GetAsync("media/artwork?id=test")).StatusCode==404);
     Check((int)(await client.PostAsync("media/source",null)).StatusCode==404);
+    Check(await ShutdownRequest(confirmShutdown,"commands/shutdown")==204);
+    Check(await ShutdownRequest(confirmShutdown,"commands/restart")==404);
+    Check(await ShutdownRequest(confirmShutdown,"commands/sleep")==404);
+    Check(await ShutdownRequest(confirmShutdown,"commands/unknown")==404);
+    await api.Share(s=>s with {Restart=true,Sleep=true});
+    Check(await ShutdownRequest(confirmShutdown,"commands/restart")==409);
+    await api.Share(s=>s with {Shutdown=false});
+    Check(!api.Countdown.Pending);
+    Check(await ShutdownRequest(confirmShutdown,"commands/shutdown")==404);
+    Check(await ShutdownRequest("{}","commands/restart")==400);
+    Check(await ShutdownRequest(confirmShutdown,"commands/restart")==204);
+    api.Countdown.Respond("now="+api.TestNotification);
+    Check(api.LastCommand==PowerAction.Restart);
+    Check(await ShutdownRequest(confirmShutdown,"commands/sleep")==204);
+    api.Countdown.Respond("now="+api.TestNotification);
+    Check(api.LastCommand==PowerAction.Sleep);
+    await api.Share(s=>s with {Cpu=false,Memory=false,Uptime=false,Rgb=false,Display=false});
+    using(var restricted=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        var data=restricted.RootElement;
+        foreach(string key in new[]{"memory","cpu","uptime","media","light","aura","icue","chroma","displayProfile"})
+            Check(data.GetProperty(key).ValueKind==JsonValueKind.Null);
+        Check(data.GetProperty("audioOutput").GetProperty("sources").ValueKind==JsonValueKind.Array);
+    }
+    Check(await DisplayRequest("""{"value":"Not saved"}""")==404);
+    Check(await ShutdownRequest("""{"state":"ON"}""","light")==404);
+    Check(await ShutdownRequest("""{"state":"ON"}""","aura")==404);
+    Media.Enabled=true;
+    Check(await ShutdownRequest(confirmShutdown)==404);
+    await api.Share(s=>s with {Output=false});
+    Check(await ShutdownRequest("""{"value":"test"}""","audio/output")==404);
+    Check(await ShutdownRequest("""{"value":"test"}""","media/source")==404);
+    using(var limited=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        var data=limited.RootElement;
+        Check(!data.GetProperty("shutdown").GetBoolean() && data.GetProperty("exposure").GetProperty("media").GetBoolean());
+        Check(data.GetProperty("media").GetProperty("sources").GetArrayLength()==0);
+    }
+    await api.Share(s=>new Sharing(Shutdown:true,Output:true));
+    Console.WriteLine("Simulated standalone commands, revocation, conflicts, sensor, output, display and RGB permissions passed");
     Media.Enabled=true;
     Check((int)(await client.GetAsync("media/shutdown")).StatusCode==404);
     Check((int)(await client.PostAsync("media/shutdown",null)).StatusCode==415);
@@ -511,6 +550,15 @@ Check(O11Wave.Distance(0,5)==0 && O11Wave.Distance(3,0)==23);
 Check(O11Wave.Distance(3,6)==24 && O11Wave.Distance(3,11)==24);
 Check(O11Wave.Distance(0,10)==43 && O11Wave.Distance(0,15)==43);
 Check(O11Wave.Report(4,0,100)[11]==8);
+var caseAck=O11Wave.Report(3,0,0,0xFF0000);
+Check(!O11Wave.Displaced(caseAck,0xFF3B00));
+caseAck[1]=2;
+Check(O11Wave.Displaced(caseAck,0xFF3B00));
+Check(!O11Wave.Displaced(caseAck,0xFF0000));
+caseAck[60]=42;
+Check(O11Wave.Displaced(caseAck,0xFF0000));
+caseAck[13]=255;
+Check(!O11Wave.Displaced(caseAck,0xFF0000));
 foreach(int solid in new[]{0,0xFF3300,0x0080FF}) {
     for(int row=0;row<4;row++) {
         var frame=O11Wave.Report(row,777,0,solid);

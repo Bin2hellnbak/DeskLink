@@ -3,8 +3,8 @@ from . import DeskEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([Metric(entry.runtime_data, key, name) for key, name in
-                        (("cpu", "CPU usage"), ("memory", "Memory usage"), ("uptime", "Uptime"))])
+    entry.runtime_data.platform(entry, async_add_entities, "sensor", (Metric, "cpu", "CPU usage"),
+                                (Metric, "memory", "Memory usage"), (Metric, "uptime", "Uptime"))
 
 
 class Metric(DeskEntity, SensorEntity):

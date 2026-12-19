@@ -97,7 +97,7 @@ public partial class App : Application
         {
             window.Content=Panel();
             double scale=Tray.GetDpiForWindow(WindowNative.GetWindowHandle(window))/96.0;
-            window.AppWindow.Resize(new SizeInt32((int)(552*scale),(int)(760*scale)));
+            window.AppWindow.Resize(new SizeInt32((int)(620*scale),(int)(794*scale)));
         }
         Refresh();
         timer.Start();
@@ -112,6 +112,7 @@ public partial class App : Application
     {
         refreshProfiles?.Invoke();
         refreshShutdown?.Invoke();
+        foreach(var update in sections) update();
         foreach(var row in rgbRows) row.label.Text=row.light.Status;
         try
         {
@@ -125,128 +126,72 @@ public partial class App : Application
     }
 
     Action? refreshShutdown;
+    readonly List<Action> sections=new();
+
+    static TextBlock Hint(string text)=>new() {Text=text,FontSize=13,Opacity=.75,TextWrapping=TextWrapping.Wrap};
+
+    static Grid Line(UIElement labels,FrameworkElement control)
+    {
+        var grid=new Grid {ColumnSpacing=14,Padding=new Thickness(4,6,4,6)};
+        grid.ColumnDefinitions.Add(new());
+        grid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        grid.Children.Add(labels);
+        Grid.SetColumn(control,1);
+        control.VerticalAlignment=VerticalAlignment.Center;
+        grid.Children.Add(control);
+        return grid;
+    }
+
+    static StackPanel Labels(string name,string? detail=null)
+    {
+        var labels=new StackPanel {VerticalAlignment=VerticalAlignment.Center,Spacing=2};
+        labels.Children.Add(new TextBlock {Text=name,FontSize=15,TextWrapping=TextWrapping.Wrap});
+        if(detail!=null) labels.Children.Add(Hint(detail));
+        return labels;
+    }
+
+    Expander Section(string name,string glyph,StackPanel panel,Func<string> description)
+    {
+        var header=new StackPanel {Orientation=Orientation.Horizontal,Spacing=16,Margin=new Thickness(2,5,0,5)};
+        header.Children.Add(new FontIcon {Glyph=glyph,FontSize=20,VerticalAlignment=VerticalAlignment.Center});
+        var labels=Labels(name);
+        var hint=Hint(description());
+        labels.Children.Add(hint);
+        header.Children.Add(labels);
+        sections.Add(()=>hint.Text=description());
+        return new Expander {Header=header,Content=panel,HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch};
+    }
+
+    void Option(StackPanel group,string name,string? detail,Func<bool> read,Func<bool,Task> change)
+    {
+        var control=new ToggleSwitch {IsOn=read(),HorizontalAlignment=HorizontalAlignment.Right};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control,name);
+        control.Toggled+=async (_,_)=>{
+            if(!control.IsEnabled || control.IsOn==read()) return;
+            control.IsEnabled=false;
+            try {await change(control.IsOn);}
+            catch {status.Text=$"Could not save {name}.";}
+            finally {control.IsOn=read();control.IsEnabled=true;Refresh();}
+        };
+        group.Children.Add(Line(Labels(name,detail),control));
+    }
+
     UIElement Panel()
     {
-        // Never reuse a control that an incomplete visual tree may still own.
         rgbRows.Clear();
-        status=new TextBlock {Text=status.Text,TextWrapping=TextWrapping.Wrap,MaxLines=3};
-        summary=new TextBlock {FontSize=14,Opacity=.9,TextWrapping=TextWrapping.Wrap};
-        swatch=new Border {Width=32,Height=32,CornerRadius=new(16)};
-        var stack=new StackPanel {Spacing=14,Margin=new Thickness(24,16,24,20)};
-        stack.Children.Add(new TextBlock {Text="DeskLink",Style=(Style)Resources["TitleTextBlockStyle"]});
-        var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
-        swatch.VerticalAlignment=VerticalAlignment.Center;
-        row.Children.Add(swatch);
-        var windowsLabels=new StackPanel();
-        var link=new HyperlinkButton {Content="Windows Dynamic Lighting",FontSize=16,Padding=new Thickness(0)};
-        link.Click+=async (_,_)=>await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:personalization-lighting"));
-        windowsLabels.Children.Add(link);
-        windowsLabels.Children.Add(summary);
-        row.Children.Add(windowsLabels);
-        var settings=new ToggleSwitch {IsOn=bridge.DynamicEnabled,HorizontalAlignment=HorizontalAlignment.Right};
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settings,"Windows Dynamic Lighting");
-        settings.Toggled+=async (_,_)=>{
-            if(settings.IsOn==bridge.DynamicEnabled) return;
-            settings.IsEnabled=false;
-            try {await bridge.EnableDynamic(settings.IsOn);Refresh();}
-            catch {settings.IsOn=bridge.DynamicEnabled;status.Text="Could not save lighting settings.";}
-            finally {settings.IsEnabled=true;}
-        };
-        var card=new Grid {Padding=new Thickness(14,8,14,8), CornerRadius=new(8),
+        sections.Clear();
+        status=Hint(status.Text);
+        summary=Hint("");
+        swatch=new Border {Width=24,Height=24,CornerRadius=new(12)};
+        var stack=new StackPanel {Spacing=8,Margin=new Thickness(24,14,24,20)};
+        stack.Children.Add(new TextBlock {Text="DeskLink",Style=(Style)Resources["TitleTextBlockStyle"],Margin=new Thickness(0,0,0,4)});
+        var connect=new StackPanel {Spacing=10,Padding=new Thickness(18,14,18,16),CornerRadius=new(8),
             Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"]};
-        card.ColumnDefinitions.Add(new()); card.ColumnDefinitions.Add(new(){Width=GridLength.Auto}); Grid.SetColumn(settings,1); card.Children.Add(row);
-        card.Children.Add(settings);
-        stack.Children.Add(card);
-        void AddLighting(string name,VendorLight light)
-        {
-            var control=new ToggleSwitch {IsOn=light.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control,name);
-            var item=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
-            item.ColumnDefinitions.Add(new());
-            item.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-            var labels=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
-            labels.Children.Add(new TextBlock {Text=name,FontSize=16});
-            var hint=new TextBlock {Text=light.Status,FontSize=14,Opacity=.9,TextWrapping=TextWrapping.Wrap};
-            rgbRows.Add((light,hint));
-            labels.Children.Add(hint);
-            item.Children.Add(labels);
-            Grid.SetColumn(control,1);
-            item.Children.Add(control);
-            control.Toggled+=async (_,_)=>{
-                if(control.IsOn==light.Enabled) return;
-                control.IsEnabled=false;
-                try {
-                    bool value=control.IsOn;
-                    await Task.Run(()=>light.Enable(value));
-                    hint.Text=light.Status;
-                }
-                catch {control.IsOn=light.Enabled;status.Text="Could not save lighting settings.";}
-                finally {control.IsEnabled=true;}
-            };
-            stack.Children.Add(item);
-        }
-        AddLighting("Corsair iCUE",bridge.Corsair);
-        AddLighting("Razer Chroma",bridge.Razer);
-        AddLighting("ASUS Aura · Motherboard and GPU",bridge.Aura);
-        var toggle=new ToggleSwitch {IsOn=Media.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
-        var player=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
-        player.ColumnDefinitions.Add(new());
-        player.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        Grid.SetColumn(toggle,1);
-        var label=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
-        label.Children.Add(new TextBlock {Text="Media player",FontSize=16});
-        label.Children.Add(new TextBlock {Text="Playback, announcements and PC shutdown",TextWrapping=TextWrapping.Wrap,FontSize=14,Opacity=.9});
-        player.Children.Add(label);
-        player.Children.Add(toggle);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle,"Media player");
-        toggle.Toggled+=async (_,_)=>{
-            if(toggle.IsOn==Media.Enabled) return;
-            try {
-                Media.Enable(toggle.IsOn);
-                await bridge.MediaChanged();
-
-            } catch { toggle.IsOn=Media.Enabled;status.Text="Could not save media settings."; }
-        };
-        stack.Children.Add(player);
-        var power=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
-        power.ColumnDefinitions.Add(new());
-        power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        var delay=new NumberBox {Minimum=1,Maximum=ShutdownCountdown.Maximum,SmallChange=1,
-            SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact,Width=90,Value=bridge.Countdown.Seconds};
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delay,"Shutdown delay in seconds");
-        var test=new Button {Content="Test notification",Margin=new Thickness(10,0,0,0)};
-        ToolTipService.SetToolTip(test,"Preview the buttons safely or cancel a pending shutdown");
-        var delayText=new TextBlock {Text="Shutdown delay (seconds)",VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
-        Grid.SetColumn(delay,1);
-        Grid.SetColumn(test,2);
-        power.Children.Add(delayText);
-        power.Children.Add(delay);
-        power.Children.Add(test);
-        refreshShutdown=()=>{
-            bool pending=bridge.Countdown.Pending;
-            power.Visibility=Media.Enabled || pending ? Visibility.Visible : Visibility.Collapsed;
-            delay.IsEnabled=!pending;
-            test.Content=pending ? "Cancel shutdown" : "Test notification";
-        };
-        delay.ValueChanged+=(_,args)=>{
-            try {
-                if(double.IsFinite(args.NewValue)) bridge.Countdown.Save((int)Math.Round(args.NewValue));
-            } catch {status.Text="Could not save the shutdown delay.";}
-            if(delay.Value!=bridge.Countdown.Seconds) delay.Value=bridge.Countdown.Seconds;
-        };
-        test.Click+=(_,_)=>{
-            if(bridge.Countdown.Pending) bridge.Countdown.Cancel();
-            else if(!bridge.Countdown.Request(()=>true,test:true))
-                status.Text="Check Windows notification settings for DeskLink.";
-            refreshShutdown();
-        };
-        toggle.Toggled+=(_,_)=>refreshShutdown();
-        stack.Children.Add(power);
-        stack.Children.Add(ProfilePanel());
-        stack.Children.Add(new TextBlock {Text="Home Assistant",Style=(Style)Resources["SubtitleTextBlockStyle"]});
-        stack.Children.Add(status);
-        stack.Children.Add(new TextBlock {Text="Select DeskLink in Devices & services and paste your pairing key. Keep the key private.",TextWrapping=TextWrapping.Wrap});
+        var connection=Labels("Home Assistant");
+        connection.Children.Add(status);
+        connect.Children.Add(connection);
+        connect.Children.Add(Hint("To pair, choose DeskLink in Devices & services and paste your private key."));
         var actions=new StackPanel {Orientation=Orientation.Horizontal,Spacing=10};
         var copy=new Button {Content="Copy pairing key",Style=(Style)Resources["AccentButtonStyle"]};
         copy.Click+=(_,_)=>{
@@ -266,12 +211,12 @@ public partial class App : Application
         };
         actions.Children.Add(copy);
         actions.Children.Add(reset);
-        stack.Children.Add(actions);
-        var startup=new ComboBox {Header="Start at sign-in",Width=240};
+        connect.Children.Add(actions);
+        var startup=new ComboBox {Width=165};
         startup.Items.Add("Off");
         startup.Items.Add("Standard");
         startup.Items.Add("High priority");
-        var help=new TextBlock {Text="Both modes start silently. High priority uses Task Scheduler to start earlier at sign-in.",
+        var help=new TextBlock {Text="Start silently with Windows. High priority uses Task Scheduler.",
             TextWrapping=TextWrapping.Wrap,FontSize=14,Opacity=.9};
         StartMode active;
         try {active=SignIn.Current();}
@@ -298,14 +243,139 @@ public partial class App : Application
             }
             finally {startup.IsEnabled=true;}
         };
-        var quit=new Button {Content="Quit DeskLink",HorizontalAlignment=HorizontalAlignment.Right};
+        var startLabels=Labels("Start at sign-in");
+        startLabels.Children.Add(help);
+        connect.Children.Add(Line(startLabels,startup));
+        stack.Children.Add(connect);
+
+        stack.Children.Add(new TextBlock {Text="Share with Home Assistant",FontSize=18,
+            FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,Margin=new Thickness(0,10,0,2)});
+        string Active(params (bool on,string name)[] rows) {
+            var names=rows.Where(r=>r.on).Select(r=>r.name).ToArray();
+            return names.Length==0 ? "Off" : string.Join("  ·  ",names);
+        }
+        var commands=new StackPanel {Spacing=3};
+        stack.Children.Add(Section("Commands","\uE7E8",commands,()=>Active(
+            (bridge.Shared.Shutdown,"Shutdown"),(bridge.Shared.Restart,"Restart"),(bridge.Shared.Sleep,"Sleep"))));
+        commands.Children.Add(Hint("Each command adds a button. A Windows notification lets you cancel before it runs."));
+        Option(commands,"Shutdown","Also allows the media player to turn off this PC.",()=>bridge.Shared.Shutdown,
+            value=>bridge.Share(s=>s with {Shutdown=value}));
+        Option(commands,"Restart",null,()=>bridge.Shared.Restart,value=>bridge.Share(s=>s with {Restart=value}));
+        Option(commands,"Sleep",null,()=>bridge.Shared.Sleep,value=>bridge.Share(s=>s with {Sleep=value}));
+        var lighting=new StackPanel {Spacing=5};
+        var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
+        swatch.VerticalAlignment=VerticalAlignment.Center;
+        row.Children.Add(swatch);
+        var windowsLabels=new StackPanel();
+        var link=new HyperlinkButton {Content="Windows Dynamic Lighting",FontSize=15,Padding=new Thickness(0)};
+        link.Click+=async (_,_)=>await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:personalization-lighting"));
+        windowsLabels.Children.Add(link);
+        windowsLabels.Children.Add(summary);
+        row.Children.Add(windowsLabels);
+        var settings=new ToggleSwitch {IsOn=bridge.DynamicEnabled,HorizontalAlignment=HorizontalAlignment.Right};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settings,"Windows Dynamic Lighting");
+        settings.Toggled+=async (_,_)=>{
+            if(settings.IsOn==bridge.DynamicEnabled) return;
+            settings.IsEnabled=false;
+            try {await bridge.EnableDynamic(settings.IsOn);Refresh();}
+            catch {settings.IsOn=bridge.DynamicEnabled;status.Text="Could not save lighting settings.";}
+            finally {settings.IsEnabled=true;}
+        };
+        var card=new Grid {Padding=new Thickness(12,6,12,6), CornerRadius=new(8),
+            Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"]};
+        card.ColumnDefinitions.Add(new()); card.ColumnDefinitions.Add(new(){Width=GridLength.Auto}); Grid.SetColumn(settings,1); card.Children.Add(row);
+        card.Children.Add(settings);
+        lighting.Children.Add(card);
+        void AddLighting(string name,VendorLight light)
+        {
+            var control=new ToggleSwitch {IsOn=light.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control,name);
+            var item=new Grid {Padding=new Thickness(12,6,12,6),CornerRadius=new(8),Background=card.Background};
+            item.ColumnDefinitions.Add(new());
+            item.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+            var labels=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
+            labels.Children.Add(new TextBlock {Text=name,FontSize=15});
+            var hint=new TextBlock {Text=light.Status,FontSize=14,Opacity=.9,TextWrapping=TextWrapping.Wrap};
+            rgbRows.Add((light,hint));
+            labels.Children.Add(hint);
+            item.Children.Add(labels);
+            Grid.SetColumn(control,1);
+            item.Children.Add(control);
+            control.Toggled+=async (_,_)=>{
+                if(control.IsOn==light.Enabled) return;
+                control.IsEnabled=false;
+                try {
+                    bool value=control.IsOn;
+                    await Task.Run(()=>light.Enable(value));
+                    Refresh();
+                }
+                catch {control.IsOn=light.Enabled;status.Text="Could not save lighting settings.";}
+                finally {control.IsEnabled=true;}
+            };
+            lighting.Children.Add(item);
+        }
+        AddLighting("Corsair iCUE",bridge.Corsair);
+        AddLighting("Razer Chroma",bridge.Razer);
+        AddLighting("ASUS Aura",bridge.Aura);
+        var power=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
+        power.ColumnDefinitions.Add(new());
+        power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        var delay=new NumberBox {Minimum=1,Maximum=ShutdownCountdown.Maximum,SmallChange=1,
+            SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact,Width=90,Value=bridge.Countdown.Seconds};
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delay,"Command delay in seconds");
+        var test=new Button {Content="Test notification",Margin=new Thickness(10,0,0,0)};
+        ToolTipService.SetToolTip(test,"Preview the buttons safely or cancel a pending command");
+        var delayText=new TextBlock {Text="Command delay (seconds)",VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
+        Grid.SetColumn(delay,1);
+        Grid.SetColumn(test,2);
+        power.Children.Add(delayText);
+        power.Children.Add(delay);
+        power.Children.Add(test);
+        refreshShutdown=()=>{
+            bool pending=bridge.Countdown.Pending;
+            power.Visibility=bridge.Shared.Shutdown || bridge.Shared.Restart || bridge.Shared.Sleep || pending ? Visibility.Visible : Visibility.Collapsed;
+            delay.IsEnabled=!pending;
+            test.Content=pending ? "Cancel command" : "Test notification";
+        };
+        delay.ValueChanged+=(_,args)=>{
+            try {
+                if(double.IsFinite(args.NewValue)) bridge.Countdown.Save((int)Math.Round(args.NewValue));
+            } catch {status.Text="Could not save the command delay.";}
+            if(delay.Value!=bridge.Countdown.Seconds) delay.Value=bridge.Countdown.Seconds;
+        };
+        test.Click+=(_,_)=>{
+            if(bridge.Countdown.Pending) bridge.Countdown.Cancel();
+            else if(!bridge.Countdown.Request(()=>true,test:true))
+                status.Text="Check Windows notification settings for DeskLink.";
+            refreshShutdown();
+        };
+        commands.Children.Add(power);
+        var sensors=new StackPanel {Spacing=2};
+        stack.Children.Add(Section("Sensors","\uE9D9",sensors,()=>Active((bridge.Shared.Cpu,"CPU usage"),
+            (bridge.Shared.Memory,"Memory usage"),(bridge.Shared.Uptime,"Uptime"))));
+        Option(sensors,"CPU usage","Processor load (%)",()=>bridge.Shared.Cpu,value=>bridge.Share(s=>s with {Cpu=value}));
+        Option(sensors,"Memory usage","Physical memory in use (%)",()=>bridge.Shared.Memory,value=>bridge.Share(s=>s with {Memory=value}));
+        Option(sensors,"Uptime","Time since Windows started",()=>bridge.Shared.Uptime,value=>bridge.Share(s=>s with {Uptime=value}));
+
+        var rgb=new StackPanel {Spacing=6};
+        stack.Children.Add(Section("RGB","\uE790",rgb,()=>!bridge.Shared.Rgb ? "Off" :
+            Active((bridge.DynamicEnabled,"Windows"),(bridge.Corsair.Enabled,"iCUE"),(bridge.Razer.Enabled,"Chroma"),(bridge.Aura.Enabled,"Aura"))));
+        Option(rgb,"PC RGB","Share one light for the enabled systems below.",()=>bridge.Shared.Rgb,value=>bridge.Share(s=>s with {Rgb=value}));
+        rgb.Children.Add(lighting);
+
+        var media=new StackPanel {Spacing=3};
+        stack.Children.Add(Section("Media","\uE8D6",media,()=>Active((Media.Enabled,"Media player"),(bridge.Shared.Output,"Audio output"))));
+        Option(media,"Media player","Playback, media details, volume and power-on requests.",()=>Media.Enabled,async value=>{
+            Media.Enable(value);
+            await bridge.MediaChanged();
+        });
+        Option(media,"Audio output","List and switch Windows playback devices.",()=>bridge.Shared.Output,value=>bridge.Share(s=>s with {Output=value}));
+        stack.Children.Add(ProfilePanel());
+
+        var quit=new Button {Content="Quit DeskLink",HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,6,0,0)};
         quit.Click+=(_,_)=>Quit();
-        var footer=new Grid();
-        footer.Children.Add(startup);
-        footer.Children.Add(quit);
-        quit.VerticalAlignment=VerticalAlignment.Bottom;
-        stack.Children.Add(footer);
-        stack.Children.Add(help);
-        return new ScrollViewer {Content=stack};
+        stack.Children.Add(quit);
+        return new ScrollViewer {Content=stack,HorizontalScrollMode=ScrollMode.Disabled};
     }
 }

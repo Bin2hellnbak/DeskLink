@@ -13,11 +13,11 @@ static class ShutdownChecks
         int requests=0,shown=0,removed=0;
         bool available=true,permission=true;
         string token="";
-        ShutdownCountdown Create()=>new(folder,(id,delay,preview)=>{
+        ShutdownCountdown Create()=>new(folder,(id,delay,preview,action)=>{
             token=id;
             shown=delay;
             return available;
-        },_=>removed++,()=>Interlocked.Increment(ref requests));
+        },_=>removed++,_=>Interlocked.Increment(ref requests));
         var c=Create();
         Check(c.Seconds==10 && c.Request(()=>true) && shown==10);
         c.Cancel();

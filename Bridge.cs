@@ -15,6 +15,34 @@ using Microsoft.Extensions.Logging;
 
 namespace DeskLink;
 
+// Legacy installations already allowed shutdown and output switching via Media.
+sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bool Cpu=true,
+    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true)
+{
+    public bool Allows(PowerAction action)=>action switch {
+        PowerAction.Shutdown=>Shutdown,PowerAction.Restart=>Restart,PowerAction.Sleep=>Sleep,_=>false
+    };
+
+    public static Sharing Load(string folder,bool legacy)
+    {
+        string path=Path.Combine(folder,"sharing.json");
+        try {
+            if(File.Exists(path)) return JsonSerializer.Deserialize<Sharing>(File.ReadAllText(path)) ?? throw new JsonException();
+            var initial=new Sharing(Shutdown:legacy,Output:legacy);
+            initial.Save(folder);
+            return initial;
+        } catch {return new Sharing(Cpu:false,Memory:false,Uptime:false,Display:false,Rgb:false);}
+    }
+
+    public void Save(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        string file=Path.Combine(folder,"sharing.json");
+        File.WriteAllText(file+".tmp",JsonSerializer.Serialize(this));
+        File.Move(file+".tmp",file,true);
+    }
+}
+
 sealed class Bridge
 {
 #if TESTING
@@ -54,10 +82,26 @@ sealed class Bridge
         token=Token(true);
         Countdown.Cancel();
     }
+    volatile Sharing sharing;
+    public Sharing Shared=>sharing;
+    public async Task Share(Func<Sharing,Sharing> change)
+    {
+        await gate.WaitAsync();
+        try {
+            var next=change(sharing);
+            next.Save(Folder);
+            sharing=next;
+            Countdown.CancelRevoked();
+            if(!next.Output) media.ReadOutputs(false);
+            media.Signal();
+        } finally {gate.Release();}
+    }
+
     public ShutdownCountdown Countdown {get;}
 #if TESTING
     public string? TestNotification;
     public int ShutdownRequests;
+    public PowerAction? LastCommand;
 #else
     public readonly ShutdownNotice Notice=new();
 #endif
@@ -87,9 +131,14 @@ sealed class Bridge
     public Bridge()
     {
 #if TESTING
-        Countdown=new(Folder,(id,_,_)=>{TestNotification=id;return true;},_=>TestNotification=null,()=>ShutdownRequests++);
+        sharing=Sharing.Load(Folder,true);
+        Countdown=new(Folder,(id,_,_,_)=>{TestNotification=id;return true;},_=>TestNotification=null,action=>{
+            LastCommand=action;
+            if(action==PowerAction.Shutdown) ShutdownRequests++;
+        });
 #else
-        Countdown=new(Folder,Notice.Show,Notice.Remove,Notice.Shutdown);
+        sharing=Sharing.Load(Folder,Media.Enabled);
+        Countdown=new(Folder,Notice.Show,Notice.Remove,Notice.Execute);
 #endif
         Profiles=new(Folder,media.Signal);
         var icue=new Icue();
@@ -115,21 +164,37 @@ sealed class Bridge
     async Task<IResult> State()
     {
         long revision=media.Revision;
+        var share=sharing;
+        bool playerEnabled=Media.Enabled;
         Light? light=null;
-        try { if(DynamicEnabled) light=Lighting.Read(); } catch { }
+        try { if(share.Rgb && DynamicEnabled) light=Lighting.Read(); } catch { }
         JsonElement? player=null;
-        if(Media.Enabled)
-        {
-            try {player=JsonSerializer.Deserialize<JsonElement>(await media.Read());}
+        object? audioOutput=null;
+        if(playerEnabled) {
+            try {player=JsonSerializer.Deserialize<JsonElement>(await media.Read(share.Output));}
             catch { }
+        } else if(share.Output) {
+            var (sources,source)=media.ReadOutputs(true);
+            audioOutput=new {sources,source};
         }
-        else media.Dispose();
-        return Results.Json(new {revision,displayProfile=Profiles.Refresh(),icue=Corsair.State,chroma=Razer.State,aura=Aura.State,playback=Media.Enabled?media.Playback:null,audio=Media.Enabled,name=Environment.MachineName,light,shutdown=Media.Enabled,media=Media.Enabled?player:null,
-            cpu=Metrics.Cpu(),memory=Metrics.Memory(),uptime=Environment.TickCount64/1000});
+        var exposure=new {
+            media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
+            light=share.Rgb && (DynamicEnabled || Corsair.Enabled || Razer.Enabled || Aura.Enabled),
+            cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
+            shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep
+        };
+        return Results.Json(new {revision,exposure,audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
+            icue=share.Rgb?Corsair.State:null,chroma=share.Rgb?Razer.State:null,aura=share.Rgb?Aura.State:null,
+            playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
+            light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
+            cpu=share.Cpu?Metrics.Cpu():null,memory=share.Memory?Metrics.Memory():null,
+            uptime=share.Uptime?(long?)(Environment.TickCount64/1000):null});
     }
 
-    async Task Shutdown(HttpContext ctx,string credential)
+    async Task Power(HttpContext ctx,string credential,PowerAction action,bool player=false)
     {
+        bool Allowed()=>sharing.Allows(action) && (!player || Media.Enabled) && credential==token;
+        if(!Allowed()) {ctx.Response.StatusCode=404;return;}
         var req=ctx.Request;
         if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
@@ -142,9 +207,8 @@ sealed class Bridge
             ctx.Response.StatusCode=400;
             return;
         }
-        if(!Media.Enabled) {ctx.Response.StatusCode=404;return;}
         ctx.RequestAborted.ThrowIfCancellationRequested();
-        ctx.Response.StatusCode=Countdown.Request(()=>Media.Enabled && credential==token) ? 204 : 409;
+        ctx.Response.StatusCode=Countdown.Request(Allowed,command:action,player:player) ? 204 : 409;
     }
 
     readonly SemaphoreSlim uploads=new(1);
@@ -153,7 +217,7 @@ sealed class Bridge
         await gate.WaitAsync();
         try
         {
-            if(!Media.Enabled) { Countdown.Cancel(); media.Dispose(); }
+            if(!Media.Enabled) { Countdown.CancelRevoked(); media.Dispose(); }
             media.Signal();
         }
         finally {gate.Release();}
@@ -211,13 +275,14 @@ sealed class Bridge
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
            (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura"))
         {
+            if(!sharing.Rgb) {ctx.Response.StatusCode=404;return;}
             var light=ctx.Request.Path=="/v1/icue" ? Corsair : ctx.Request.Path=="/v1/aura" ? Aura : Razer;
             try {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
-                bool Authorized()=>credential==token && !ctx.RequestAborted.IsCancellationRequested;
+                bool Authorized()=>sharing.Rgb && credential==token && !ctx.RequestAborted.IsCancellationRequested;
                 int result=await light.Command(body,Authorized);
                 // Older PC RGB clients only send the Corsair and Chroma requests.
                 // Follow one source, and keep any direct Aura request idempotent.
@@ -236,8 +301,9 @@ sealed class Bridge
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
                 using var data=await JsonDocument.ParseAsync(ctx.Request.Body,new(){MaxDepth=2},deadline.Token);
+                if(!sharing.Display) {ctx.Response.StatusCode=404;return;}
                 string name=data.RootElement.GetProperty("value").GetString()??"";
-                ctx.Response.StatusCode=Profiles.Switch(name,()=>credential==token && !ctx.RequestAborted.IsCancellationRequested) ? 204 : 409;
+                ctx.Response.StatusCode=Profiles.Switch(name,()=>sharing.Display && credential==token && !ctx.RequestAborted.IsCancellationRequested) ? 204 : 409;
             }
             catch {ctx.Response.StatusCode=400;}
             return;
@@ -245,6 +311,7 @@ sealed class Bridge
         if (!await gate.WaitAsync(1000,ctx.RequestAborted)) {ctx.Response.StatusCode=503;return;}
         try
         {
+            if(credential!=token) {ctx.Response.StatusCode=401;return;}
             var req=ctx.Request;
             if(req.Method=="GET" && req.Path=="/v1/state")
             {
@@ -253,7 +320,7 @@ sealed class Bridge
                 if(req.Query["rgb"]!="pending") rgbReady.TrySetResult();
                 await (await State()).ExecuteAsync(ctx);
             }
-            else if(req.Method=="POST" && req.Path=="/v1/light" && DynamicEnabled && req.HasJsonContentType())
+            else if(req.Method=="POST" && req.Path=="/v1/light" && sharing.Rgb && DynamicEnabled && req.HasJsonContentType())
             {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
@@ -277,13 +344,28 @@ sealed class Bridge
                 ctx.Response.StatusCode=await media.Transport(json.RootElement) ? 204 : 409;
             }
             else if(req.Method=="POST" && Media.Enabled && req.Path=="/v1/media/shutdown")
-                await Shutdown(ctx,credential);
+                await Power(ctx,credential,PowerAction.Shutdown,player:true);
+            else if(req.Method=="POST" && req.Path.StartsWithSegments("/v1/commands",out var command)
+                && command.Value is "/shutdown" or "/restart" or "/sleep")
+                await Power(ctx,credential,command.Value switch {
+                    "/restart"=>PowerAction.Restart,"/sleep"=>PowerAction.Sleep,_=>PowerAction.Shutdown});
+            else if(req.Method=="POST" && (req.Path=="/v1/audio/output" || req.Path=="/v1/media/source" && Media.Enabled))
+            {
+                if(!sharing.Output) {ctx.Response.StatusCode=404;return;}
+                if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+                deadline.CancelAfter(3000);
+                using var json=await JsonDocument.ParseAsync(req.Body,new(){MaxDepth=2},deadline.Token);
+                var label=json.RootElement.GetProperty("value").GetString();
+                ctx.Response.StatusCode=Outputs.Select(label,()=>sharing.Output && credential==token && !deadline.IsCancellationRequested) ? 204 : 409;
+                if(ctx.Response.StatusCode==204) media.Signal();
+            }
             else if(req.Method=="POST" && Media.Enabled && req.Path.StartsWithSegments("/v1/media",out var action)
                 && action.Value is "/play" or "/pause" or "/play_pause" or "/previous" or "/next" or "/stop"
-                    or "/mode" or "/session" or "/source" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
+                    or "/mode" or "/session" or "/volume" or "/mute" or "/up" or "/down" or "/shuffle" or "/repeat" or "/seek")
             {
                 JsonElement value=default;
-                if(action.Value is "/mode" or "/session" or "/source" or "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
+                if(action.Value is "/mode" or "/session" or "/volume" or "/mute" or "/seek" or "/shuffle" or "/repeat")
                 {
                     if(!req.HasJsonContentType()) {ctx.Response.StatusCode=415;return;}
                     using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);

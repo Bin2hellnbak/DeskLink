@@ -62,7 +62,8 @@ async def check():
     coordinator.api = SimpleNamespace(request=request)
     coordinator.async_request_refresh = AsyncMock()
     entities = []
-    entry = SimpleNamespace(runtime_data=coordinator, entry_id="1")
+    coordinator.async_add_listener = Mock()
+    entry = SimpleNamespace(runtime_data=coordinator, entry_id="1", async_on_unload=Mock())
     await env["async_setup_entry"](None, entry, entities.extend)
     assert [c.args[0] for c in registry.async_remove.call_args_list] == ["light.pc_icue", "light.pc_chroma"]
     light, = entities

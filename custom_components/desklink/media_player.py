@@ -14,7 +14,7 @@ from .audio import fetch_audio
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([Player(entry.runtime_data, "media", None)])
+    entry.runtime_data.platform(entry, async_add_entities, "media_player", (Player, "media", None))
 
 
 class Player(DeskEntity, MediaPlayerEntity):
@@ -117,7 +117,10 @@ class Player(DeskEntity, MediaPlayerEntity):
     def supported_features(self):
         flags = Feature(0)
         # Home Assistant requires both flags for media_player.toggle.
-        if self.state == State.OFF or self.coordinator.data.get("shutdown"):
+        exposure = self.coordinator.data.get("exposure", {})
+        if exposure.get("media") and not exposure.get("shutdown"):
+            flags |= Feature.TURN_ON
+        elif self.state == State.OFF or self.coordinator.data.get("shutdown"):
             flags |= Feature.TURN_ON | Feature.TURN_OFF
         if self.coordinator.data.get("audio") and self.value:
             flags |= Feature.PLAY_MEDIA | Feature.BROWSE_MEDIA | Feature.MEDIA_ANNOUNCE

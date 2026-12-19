@@ -80,11 +80,11 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
     volatile bool stopping,failed;
     Thread? worker;
 
-    public async Task<bool> Paint(int? uniform,int level,bool refresh=false)
+    public async Task<bool> Paint(int? uniform,int level)
     {
         if(failed || stopping) return false;
         var request=current;
-        if(refresh || request==null || request.Uniform!=uniform || request.Level!=level) {
+        if(request==null || request.Uniform!=uniform || request.Level!=level) {
             current=request=new(uniform,level);
             if(worker==null) {
                 worker=new Thread(Render){IsBackground=true,Name="DeskLink O11D"};
@@ -95,11 +95,22 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
         catch(TimeoutException) {return false;}
     }
 
-    public async Task Check()
+    public Task Check()
     {
         if(failed) throw new IOException();
-        // Reassert a static frame after sleep or a late Synapse startup.
-        if(current is {Uniform:int color,Level:0} && !await Paint(color,0,true)) throw new IOException();
+        return Task.CompletedTask;
+    }
+
+    // This is the last acknowledged command, not a physical LED sensor.
+    // Ignore unrelated device traffic and identical writes from other apps.
+    internal static bool Displaced(ReadOnlySpan<byte> ack,int color)
+    {
+        if(ack.Length!=91 || ack[1]!=2 || ack[7]!=15) return false;
+        if(ack[8]==2) return ack[11]!=8;
+        if(ack[8]!=3 || ack[11]>3 || ack[12]>ack[13] || ack[13]>15) return false;
+        for(int n=14;n<=14+3*(ack[13]-ack[12]);n+=3)
+            if((ack[n]|ack[n+1]<<8|ack[n+2]<<16)!=color) return true;
+        return false;
     }
 
     // Use a private timer only while updating the case. Do not change the
@@ -121,6 +132,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
             long next=0;
             int failures=0;
             bool active=false;
+            long lastConflict=-10000;
             while(!stopping) {
                 var request=current!;
                 long now=clock.Elapsed.Ticks/10;
@@ -150,7 +162,27 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                     request.Applied.TrySetResult(true);
                     if(request.Level==0) {
                         failures=0;
-                        while(!stopping && ReferenceEquals(request,current)) changed.WaitOne();
+                        // Another lighting client can write four rows every five seconds.
+                        // Check more closely around its next expected write. No
+                        // periodic colour writes or Chroma session while idle.
+                        int misses=0;
+                        while(!stopping && ReferenceEquals(request,current)) {
+                            long age=clock.ElapsedMilliseconds-lastConflict;
+                            if(age is >=4770 and <=5120) Wait(3000);
+                            else if(changed.WaitOne(age<250 ? 50 : 100)) continue;
+                            if(stopping || !ReferenceEquals(request,current)) break;
+                            reply[0]=0;
+                            if(!HidD_GetFeature(file,reply,91)) {
+                                if(++misses>=3) throw new IOException();
+                                continue;
+                            }
+                            misses=0;
+                            if(!Displaced(reply,request.Uniform??0)) continue;
+                            lastConflict=clock.ElapsedMilliseconds;
+                            if(reply[8]==3 && reply[11]<3) Wait(10000);
+                            if(reply[8]==2) active=false;
+                            break;
+                        }
                         next=clock.Elapsed.Ticks/10;
                         continue;
                     }

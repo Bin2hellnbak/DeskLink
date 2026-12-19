@@ -66,15 +66,19 @@ sealed partial class Media : IDisposable
         return null;
     }
 
-    public async Task<string> Read()
+    public (string[] sources,string? source) ReadOutputs(bool share)
+    {
+        if(!share) {UnwatchOutputs();return ([],null);}
+        try {WatchOutputs();} catch { /* Periodic snapshots remain available. */ }
+        try {return Outputs.Read();} catch {UnwatchOutputs();return ([],null);}
+    }
+
+    public async Task<string> Read(bool shareOutputs=true)
     {
         Cleanup();
         var sessions=new List<string>{Auto};
         if(track!=null) sessions.Add(Local);
-        string[] sources=[];
-        string? source=null;
-        try {WatchOutputs();} catch { /* Periodic snapshots remain available. */ }
-        try { (sources,source)=Outputs.Read(); } catch { UnwatchOutputs(); }
+        var (sources,source)=ReadOutputs(shareOutputs);
         float? volume=null;
         bool? muted=null;
         try { (volume,muted)=Audio(); } catch { Unwatch(); }

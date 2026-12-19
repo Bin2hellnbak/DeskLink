@@ -16,7 +16,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         if (item.platform == "desklink" and item.entity_id.startswith("light.")
                 and item.unique_id in obsolete):
             registry.async_remove(item.entity_id)
-    async_add_entities([Lighting(coordinator, "light", "PC RGB")])
+    coordinator.platform(entry, async_add_entities, "light", (Lighting, "light", "PC RGB"))
 
 
 class Lighting(DeskEntity, LightEntity):

@@ -11,8 +11,9 @@ public partial class App
     {
         var profiles=bridge.Profiles;
         var panel=new StackPanel {Spacing=10};
-        var section=new Expander {Header="Display profiles",Content=panel,
-            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        var section=Section("Display profiles","\uE7F8",panel,()=>bridge.Shared.Display ? "Shared with Home Assistant" : "Local only");
+        Option(panel,"Display profile","Local profiles and shortcuts always work.",()=>bridge.Shared.Display,
+            value=>bridge.Share(s=>s with {Display=value}));
         var summary=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=13};
         var feedback=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=14,Visibility=Visibility.Collapsed};
         var first=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
