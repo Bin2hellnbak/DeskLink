@@ -80,11 +80,16 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
     volatile bool stopping,failed;
     Thread? worker;
 
-    public async Task<bool> Paint(int? uniform,int level)
+    public async Task Restore()
+    {
+        if(current is { } request && !await Paint(request.Uniform,request.Level,true)) throw new IOException();
+    }
+
+    public async Task<bool> Paint(int? uniform,int level,bool force=false)
     {
         if(failed || stopping) return false;
         var request=current;
-        if(request==null || request.Uniform!=uniform || request.Level!=level) {
+        if(force || request==null || request.Uniform!=uniform || request.Level!=level) {
             current=request=new(uniform,level);
             if(worker==null) {
                 worker=new Thread(Render){IsBackground=true,Name="DeskLink O11D"};
@@ -132,7 +137,6 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
             long next=0;
             int failures=0;
             bool active=false;
-            long lastConflict=-10000;
             while(!stopping) {
                 var request=current!;
                 long now=clock.Elapsed.Ticks/10;
@@ -162,14 +166,11 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                     request.Applied.TrySetResult(true);
                     if(request.Level==0) {
                         failures=0;
-                        // Another lighting client can write four rows every five seconds.
-                        // Check more closely around its next expected write. No
-                        // periodic colour writes or Chroma session while idle.
+                        // The Chroma session holds ownership. Check for a lost
+                        // device or displaced frame without resending the colour.
                         int misses=0;
                         while(!stopping && ReferenceEquals(request,current)) {
-                            long age=clock.ElapsedMilliseconds-lastConflict;
-                            if(age is >=4770 and <=5120) Wait(3000);
-                            else if(changed.WaitOne(age<250 ? 50 : 100)) continue;
+                            if(changed.WaitOne(5000)) continue;
                             if(stopping || !ReferenceEquals(request,current)) break;
                             reply[0]=0;
                             if(!HidD_GetFeature(file,reply,91)) {
@@ -178,7 +179,6 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                             }
                             misses=0;
                             if(!Displaced(reply,request.Uniform??0)) continue;
-                            lastConflict=clock.ElapsedMilliseconds;
                             if(reply[8]==3 && reply[11]<3) Wait(10000);
                             if(reply[8]==2) active=false;
                             break;

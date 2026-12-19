@@ -23,6 +23,7 @@ sealed class Chroma : IRgbDriver
     }) {Timeout=TimeSpan.FromSeconds(2),MaxResponseContentBufferSize=16384};
     string? session;
     O11Wave? chassis;
+    long retrySession;
     long nextProbe;
     internal bool DirectCase=>chassis!=null;
 
@@ -82,11 +83,14 @@ sealed class Chroma : IRgbDriver
             try {chassis=await O11Wave.Open();} catch { /* Chroma fallback */ }
         }
         if(chassis!=null) {
-            // Only transition from REST on hardware discovery, never when
-            // changing effects. Keep uniform colours on the same USB handle.
-            if(session!=null) {
-                await EndSession();
-                await Task.Delay(150);
+            // Hold Synapse ownership across every effect. Registration alone
+            // stops its periodic profile writes. Only USB sends colour data.
+            if(session==null && Environment.TickCount64>=retrySession) {
+                retrySession=Environment.TickCount64+15000;
+                try {
+                    await Register();
+                    await Task.Delay(200); // let the initial Synapse reset settle
+                } catch { /* direct USB also works without the Chroma service */ }
             }
             if(await chassis.Paint(color,wave ? level : 0)) return;
             CloseCase();
@@ -107,7 +111,18 @@ sealed class Chroma : IRgbDriver
 
     public async Task Check()
     {
-        if(chassis!=null) {await chassis.Check();return;}
+        if(chassis!=null) {
+            await chassis.Check();
+            // Reacquire and repaint once if Synapse starts after DeskLink.
+            if(session==null) {
+                if(Environment.TickCount64<retrySession) return;
+                retrySession=Environment.TickCount64+15000;
+                try {await Register();} catch {return;}
+                await Task.Delay(200);
+                await chassis.Restore();
+                return;
+            }
+        }
         using var reply=await Client.PutAsync(session+"/heartbeat",null);
         var result=await reply.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
         if(!result.TryGetProperty("tick",out _)) throw new IOException();
@@ -119,6 +134,7 @@ sealed class Chroma : IRgbDriver
         CloseCase();
         nextProbe=0;
         // Return ownership through Chroma so Synapse can restore its profile.
+        retrySession=0;
         if(direct && session==null) await Register();
         await EndSession();
     }
