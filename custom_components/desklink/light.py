@@ -22,6 +22,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class Lighting(DeskEntity, LightEntity):
     _attr_supported_color_modes = {ColorMode.RGB}
     _attr_color_mode = ColorMode.RGB
+    _effects = {"Solid":"solid", "Rainbow cycle":"cycle", "Rainbow wave":"wave"}
     _names = {"icue": "Corsair iCUE", "chroma": "Razer Chroma", "aura": "ASUS Aura", "light": "Dynamic Lighting"}
 
     @property
@@ -58,18 +59,28 @@ class Lighting(DeskEntity, LightEntity):
 
     @property
     def effect_list(self):
-        return ["Solid", "Vendor profile"] if self.targets.keys() - {"light"} else None
+        vendors = [item for key, item in self.targets.items() if key != "light"]
+        if not vendors:
+            return None
+        if all("effect" in item for item in vendors):
+            return [*self._effects, "Vendor profile"]
+        return ["Solid", "Vendor profile"]
 
     @property
     def effect(self):
         if not self.effect_list:
             return None
-        return "Solid" if any(v.get("controlled") for v in self.targets.values()) else "Vendor profile"
+        for item in self.targets.values():
+            if item.get("controlled"):
+                return next((name for name, code in self._effects.items() if code == item.get("effect")), "Solid")
+        return "Vendor profile"
 
     async def _apply(self, targets, body):
         if not targets:
             raise HomeAssistantError("No compatible lighting controls available")
         fallback = {"brightness": self.value["level"] or 100, "color": dict(zip("rgb", self.rgb_color))}
+        if self.effect in self._effects and "effect" in (self.value or {}):
+            fallback["effect"] = self._effects[self.effect]
         errors = await self.coordinator.set_rgb(targets, body, fallback)
         failures = [f"{self._names[key]} ({result})"
                     for key, result in errors.items()]
@@ -82,6 +93,11 @@ class Lighting(DeskEntity, LightEntity):
             await self._apply([key for key in targets if key != "light"], {"release": True})
             return
         body = {"state": "ON"}
+        if self.effect_list and "Rainbow cycle" in self.effect_list:
+            effect = kwargs.get("effect") or ("Solid" if "rgb_color" in kwargs else self.effect)
+            body["effect"] = self._effects.get(effect, "solid")
+            if body["effect"] != "solid":
+                targets = {key: item for key, item in targets.items() if key != "light"}
         if "brightness" in kwargs:
             body["brightness"] = max(1, round(kwargs["brightness"] * 100 / 255))
         if "rgb_color" in kwargs:

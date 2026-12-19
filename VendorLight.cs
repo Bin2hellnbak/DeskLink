@@ -2,8 +2,9 @@ using System.Text.Json;
 
 namespace DeskLink;
 
-sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int B=255,bool Controlled=false)
+sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int B=255,bool Controlled=false,string Effect="solid")
 {
+    internal bool Animated=>Enabled && Level>0 && Effect is "cycle" or "wave";
     public int Color {
         get {
             int Scale(int channel)=>Enabled ? (channel*Level+50)/100 : 0;
@@ -14,9 +15,13 @@ sealed record RgbState(bool Enabled=false,int Level=100,int R=255,int G=255,int 
     public RgbState Apply(string payload)
     {
         var values=Lighting.Parse(payload);
+        using var doc=JsonDocument.Parse(payload);
+        string effect=doc.RootElement.TryGetProperty("effect",out var item)
+            ? item.GetString() ?? throw new JsonException() : values.ContainsKey("Color") ? "solid" : Effect;
+        if(effect is not ("solid" or "cycle" or "wave")) throw new JsonException();
         var color=values.GetValueOrDefault("Color",R | G<<8 | B<<16);
         return new(values.GetValueOrDefault("AmbientLightingEnabled",Enabled?1:0)!=0,
-            values.GetValueOrDefault("Brightness",Level),color&255,color>>8&255,color>>16&255,true);
+            values.GetValueOrDefault("Brightness",Level),color&255,color>>8&255,color>>16&255,true,effect);
     }
 }
 
@@ -51,7 +56,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         try {
             if(!enabled || monitor!=null || new FileInfo(flag).Length is <=1 or >1024) return;
             var saved=JsonSerializer.Deserialize<RgbState>(File.ReadAllBytes(flag));
-            if(saved is not {Controlled:true,Level:>=0 and <=100,R:>=0 and <=255,G:>=0 and <=255,B:>=0 and <=255})
+            if(saved is not {Controlled:true,Effect:"solid" or "cycle" or "wave",Level:>=0 and <=100,R:>=0 and <=255,G:>=0 and <=255,B:>=0 and <=255})
                 return;
             // Never block the API or the driver gate waiting for Home Assistant.
             // A new command supersedes the saved colour immediately.
@@ -68,6 +73,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
 
     void Track(RgbState target,int? revision)
     {
+        if(state.Animated!=target.Animated) Animate(target.Animated);
         state=target;
         restoreDeadline=0;
         appliedRevision=revision;
@@ -92,6 +98,51 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         signal();
     }
 
+    // One timer across vendors, no timer when idle. Slow drivers skip frames.
+    static readonly object ClockLock=new();
+    static readonly HashSet<VendorLight> Active=[];
+    static VendorLight[] running=[];
+    static readonly System.Threading.Timer Clock=new(t=>{
+        long now=Environment.TickCount64;
+        foreach(var lamp in Volatile.Read(ref running)) _=lamp.Frame(now);
+    },null,Timeout.Infinite,Timeout.Infinite);
+
+    void Animate(bool active)
+    {
+        lock(ClockLock) {
+            if(active) {
+                if(Active.Add(this) && Active.Count==1) Clock.Change(50,50);
+            } else if(Active.Remove(this) && Active.Count==0) Clock.Change(Timeout.Infinite,Timeout.Infinite);
+            Volatile.Write(ref running,Active.ToArray());
+        }
+    }
+
+    static int Phase(RgbState target,long now)
+    {
+        int period=target.Effect=="wave" ? 6000 : 18000;
+        return (int)(now%period)*Rainbow.Turn/period;
+    }
+
+    Task Paint(RgbState target,long now)=>target.Animated
+        ? driver.Frame(Phase(target,now),target.Level,target.Effect=="wave")
+        : driver.Set(target.Color);
+
+    async Task Frame(long now)
+    {
+        if(!gate.Wait(0)) return;
+        try {
+            if(Environment.TickCount64-now>=50 || !state.Animated || monitor==null || appliedRevision==null ||
+                driver is IReconnectableRgb sdk && (!sdk.Online || sdk.Revision!=appliedRevision) ||
+                driver is AuraDriver aura && !aura.Streaming) return;
+            await Paint(state,now);
+        }
+        catch {
+            if(driver is not IReconnectableRgb) try {await driver.Release();} catch {}
+            Waiting();
+        }
+        finally {gate.Release();}
+    }
+
     async Task RefreshDriver()
     {
         if(startup is {IsCompleted:false} && Environment.TickCount64<restoreDeadline) return;
@@ -99,7 +150,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             if(Environment.TickCount64<retryAt) return;
             try {
                 if(appliedRevision==null) {
-                    await driver.Set(state.Color);
+                    await Paint(state,Environment.TickCount64);
                     appliedRevision=0;
                     error=null;
                     signal();
@@ -118,7 +169,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
         if(sdk.Listening && !sdk.Online) {Waiting();retryAt=0;return;}
         int revision=sdk.Revision;
         if(appliedRevision==revision || Environment.TickCount64<retryAt) return;
-        try {await sdk.Set(state.Color);}
+        try {await Paint(state,Environment.TickCount64);}
         catch {
             Waiting();
             retryAt=Environment.TickCount64+4000;
@@ -140,6 +191,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     public RgbState? State=>enabled ? state : null;
     public string Status=>!enabled ? "Off · Leave lighting to other apps" :
         error ?? (driver is AuraDriver aura && state.Controlled ? aura.Status+" · " : "") + (!state.Controlled ? "Ready · Waiting for Home Assistant" :
+        state.Animated ? $"Rainbow {state.Effect} · {state.Level}%" :
         state.Enabled ? $"Solid · #{state.R:X2}{state.G:X2}{state.B:X2} · {state.Level}%" : "LEDs off · Controlled by DeskLink");
 
     public async Task Enable(bool value)
@@ -160,11 +212,12 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
 
     async Task Release()
     {
+        if(state.Animated) Animate(false);
         monitor?.Cancel();
         monitor?.Dispose();
         monitor=null;
         try {await driver.Release();} catch { }
-        state=state with {Enabled=false,Controlled=false};
+        state=state with {Enabled=false,Controlled=false,Effect="solid"};
         error=null;
     }
 
@@ -207,7 +260,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                 var sdk=driver as IReconnectableRgb;
                 int revision=sdk?.Revision ?? 0;
                 try {
-                    await driver.Set(target.Color);
+                    await Paint(target,Environment.TickCount64);
                     Track(target,revision);
                 }
                 catch {

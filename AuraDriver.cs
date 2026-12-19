@@ -42,6 +42,10 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
         }
     }
 
+    internal bool Streaming=>status.StartsWith("Direct",StringComparison.Ordinal);
+    internal static int Pack(int phase,int level)=>1<<24 | level<<16 | phase;
+    public Task Frame(int phase,int level,bool wave)=>Set(wave ? Pack(phase,level) : Rainbow.Color(phase,level));
+
     public Task Set(int color)
     {
         if(updates==null) {
@@ -56,9 +60,10 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
         return Task.CompletedTask;
     }
 
-    internal static async Task SendDirect(Stream stream,int value,CancellationToken token)
+    internal static async Task SendDirect(Stream stream,int value,CancellationToken token,bool extended=false)
     {
         var rgb=new byte[]{(byte)value,(byte)(value>>8),(byte)(value>>16)};
+        if(extended) rgb=[..rgb,(byte)(value>>24)];
         await stream.WriteAsync(rgb,token);
         var ack=new byte[1];
         await stream.ReadExactlyAsync(ack,token);
@@ -77,26 +82,37 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
             }
             tryDirect=waitForCorsair?.Invoke()!=true;
         }
-        using var direct=new NamedPipeClientStream(".","DeskLink.Aura.RGB.1",PipeDirection.InOut,
+        static NamedPipeClientStream Pipe(int version)=>new(".","DeskLink.Aura.RGB."+version,PipeDirection.InOut,
             PipeOptions.Asynchronous,TokenImpersonationLevel.Anonymous);
+        using var modern=Pipe(2);
+        using var legacy=Pipe(1);
+        var direct=modern;
         bool cold=true;
         try {
             if(tryDirect) {
                 status="Connecting to direct Aura";
-                try {await direct.ConnectAsync(1000,stop);}
+                try {
+                    try {await modern.ConnectAsync(400,stop);}
+                    catch(TimeoutException) {
+                        direct=legacy;
+                        await legacy.ConnectAsync(1000,stop);
+                    }
+                }
                 catch(Exception ex) when(ex is IOException or TimeoutException or UnauthorizedAccessException) {
                     tryDirect=false;
                 }
             }
             await Drain(reader,async value=>{
                 stop.ThrowIfCancellationRequested();
+                bool wave=(value>>24)==1;
+                int uniform=wave ? Rainbow.Color(value&65535,(value>>16)&255) : value;
                 if(tryDirect) {
                     using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
                     timeout.CancelAfter(cold ? 45000 : 2000);
                     try {
-                        await SendDirect(direct,value,timeout.Token);
+                        await SendDirect(direct,direct==modern ? value : uniform,timeout.Token,direct==modern);
                         cold=false;
-                        status="Direct · Motherboard + GPU";
+                        status=wave && direct==legacy ? "Direct · Update Aura for wave" : "Direct · Motherboard + GPU";
                         return;
                     }
                     catch(Exception ex) when(ex is IOException or OperationCanceledException) {
@@ -109,7 +125,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver
                     UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,
                     WorkingDirectory=AppContext.BaseDirectory
                 }) ?? throw new IOException();
-                await worker.StandardInput.WriteLineAsync(value.ToString("X6"));
+                await worker.StandardInput.WriteLineAsync(uniform.ToString("X6"));
                 string? reply=await worker.StandardError.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15),stop);
                 status=reply switch {
                     "1"=>"Static · Motherboard", "2"=>"Static · GPU", "3"=>"Static · Motherboard + GPU", _=>throw new IOException()

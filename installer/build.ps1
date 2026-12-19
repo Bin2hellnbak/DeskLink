@@ -18,7 +18,7 @@ try {
     # Compile the isolated Aura service against Windows' built-in .NET Framework.
     $aura=Join-Path $PWD 'bin\Aura'
     New-Item -ItemType Directory -Path $aura -Force | Out-Null
-    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x86 /optimize+ /target:winexe "/out:$aura\DeskLinkAura.exe" /reference:System.ServiceProcess.dll /reference:Microsoft.CSharp.dll installer\AuraHost.cs
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x86 /optimize+ /target:winexe "/out:$aura\DeskLinkAura.exe" /reference:System.ServiceProcess.dll /reference:Microsoft.CSharp.dll installer\AuraHost.cs Rainbow.cs
     if ($LASTEXITCODE) { throw 'Aura service build failed' }
     & $Compiler /Qp "/O$out" "/DAppVersion=$version" "/DPayload=$aura" "$PSScriptRoot\Aura.iss"
     if ($LASTEXITCODE) { throw 'Aura setup failed' }

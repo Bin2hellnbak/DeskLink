@@ -495,6 +495,38 @@ try {
 } finally {await boot.Enable(false);}
 Console.WriteLine("Cold boot before iCUE, off, release, corrupt state and disabled recovery passed");
 
+Check(Rainbow.Color(0,100)==255 && Rainbow.Color(512,100)==0xff00 && Rainbow.Color(1024,100)==0xff0000);
+Check(Rainbow.Color(-1,50)==Rainbow.Color(1535,50) && Rainbow.Color(0,50)==128);
+Check(Icue.StripOffsets([60,40,20,160,180,200]).SequenceEqual([1024,512,0,0,512,1024]));
+var keys=(int[][])Chroma.Grid("keyboard",0,100);
+Check(keys.Length==6 && keys[0].Length==22 && keys[0].Distinct().Count()==22 && keys[0].SequenceEqual(keys[5]));
+using(var frame=new MemoryStream(new byte[]{0,0,0,0,3})) {
+    await AuraDriver.SendDirect(frame,AuraDriver.Pack(1024,80),CancellationToken.None,true);
+    Check(frame.ToArray().SequenceEqual(new byte[]{0,4,80,1,3}));
+}
+var animDriver=new ReconnectingRgb();
+int notifications=0;
+var anim=new VendorLight(bootFlag,animDriver,()=>notifications++);
+try {
+    await anim.Enable(true);
+    await anim.Command("""{"state":"ON","effect":"cycle"}""",()=>true);
+    int before=notifications;
+    await Task.Delay(300);
+    Check(animDriver.Writes>=3 && before==notifications);
+    await anim.Command("""{"state":"OFF"}""",()=>true);
+    await Task.Delay(120);
+    Check(animDriver.Last==0);
+    await anim.Command("""{"state":"ON","effect":"wave","brightness":35}""",()=>true);
+    await anim.Close();
+    await anim.Resume();
+    await anim.Tick();
+    Check(anim.State!.Effect=="wave" && anim.State.Level==35);
+    await anim.Command("""{"state":"ON","color":{"r":255,"g":0,"b":0}}""",()=>true);
+    await Task.Delay(120);
+    Check(anim.State!.Effect=="solid" && animDriver.Last==89);
+} finally {await anim.Enable(false);}
+Console.WriteLine("Rainbow tick, brightness, grid, wave transport, persistence and solid restore passed");
+
 sealed class ReconnectingRgb : IReconnectableRgb
 {
     public bool Listening {get;private set;}

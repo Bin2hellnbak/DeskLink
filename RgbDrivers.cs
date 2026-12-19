@@ -8,6 +8,7 @@ namespace DeskLink;
 interface IRgbDriver
 {
     Task Set(int color);
+    Task Frame(int phase,int level,bool wave)=>Set(Rainbow.Color(phase,level));
     Task Release();
     Task Check() => Task.CompletedTask;
 }
@@ -29,7 +30,26 @@ sealed class Chroma : IRgbDriver
         return address;
     }
 
-    public async Task Set(int color)
+    public Task Set(int color)=>PaintAll(color,0,0,false);
+    public Task Frame(int phase,int level,bool wave)=>PaintAll(Rainbow.Color(phase,level),phase,level,wave);
+
+    internal static object Grid(string device,int phase,int level)
+    {
+        var (rows,cols)=device switch {
+            "keyboard"=>(6,22),"mouse"=>(9,7),"keypad"=>(4,5),"mousepad"=>(1,15),_=>(1,5)
+        };
+        var grid=new int[rows][];
+        for(int y=0;y<rows;y++) {
+            grid[y]=new int[cols];
+            for(int x=0;x<cols;x++) {
+                int offset=device=="mouse" ? y*Rainbow.Turn/rows : x*Rainbow.Turn/cols;
+                grid[y][x]=Rainbow.Color(phase-offset,level);
+            }
+        }
+        return rows==1 ? grid[0] : grid;
+    }
+
+    async Task PaintAll(int color,int phase,int level,bool wave)
     {
         if(session==null)
         {
@@ -43,7 +63,9 @@ sealed class Chroma : IRgbDriver
         }
         async Task<bool> Paint(string device)
         {
-            using var reply=await Client.PutAsJsonAsync(session+"/"+device,new { effect="CHROMA_STATIC",param=new {color} });
+            string effect=wave ? (device=="mouse" ? "CHROMA_CUSTOM2" : "CHROMA_CUSTOM") : "CHROMA_STATIC";
+            object param=wave ? Grid(device,phase,level) : new {color};
+            using var reply=await Client.PutAsJsonAsync(session+"/"+device,new {effect,param});
             if(!reply.IsSuccessStatusCode) return false;
             var result=await reply.Content.ReadFromJsonAsync<JsonElement>();
             return result.GetProperty("result").GetInt32()==0;
@@ -131,40 +153,100 @@ sealed class Icue : IReconnectableRgb
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
-    public async Task Set(int color)
+    sealed record Layout(int DeviceIndex,Led[] Leds,int[] Offsets);
+    readonly List<Layout> layouts=[];
+    readonly Device[] devices=new Device[64];
+    int layoutRevision=-1;
+    long rescan;
+
+    public Task Set(int color)=>Write(color,0,0,false);
+    public Task Frame(int phase,int level,bool wave)=>Write(Rainbow.Color(phase,level),phase,level,wave);
+
+    async Task Write(int color,int phase,int level,bool wave)
     {
         if(!connected) await Connect();
         if(!Online) throw new IOException();
         int current=Volatile.Read(ref session);
         if(subscribed!=current && CorsairSubscribeForEvents(DeviceChanged,0)==0)
             subscribed=current;
-        var devices=new Device[64];
+        var handle=GCHandle.Alloc(devices,GCHandleType.Pinned);
+        int applied=0;
+        try {
+            int revisionNow=Revision;
+            if(layouts.Count==0 || layoutRevision!=revisionNow || Environment.TickCount64>=rescan) {
+                Scan(handle);
+                layoutRevision=revisionNow;
+                rescan=Environment.TickCount64+30000;
+            }
+            foreach(var layout in layouts) {
+                var leds=layout.Leds;
+                for(int j=0;j<leds.Length;j++) {
+                    int rgb=wave ? Rainbow.Color(phase-layout.Offsets[j],level) : color;
+                    leds[j].R=(byte)rgb;
+                    leds[j].G=(byte)(rgb>>8);
+                    leds[j].B=(byte)(rgb>>16);
+                }
+                nint id=handle.AddrOfPinnedObject()+layout.DeviceIndex*Marshal.SizeOf<Device>()+4;
+                if(CorsairSetLedColors(id,leds.Length,leds)==0) {
+                    applied++;
+                    if(devices[layout.DeviceIndex].Type==128) memorySession=current;
+                } else rescan=Math.Min(rescan,Environment.TickCount64+2000);
+            }
+        }
+        finally {handle.Free();}
+        if(applied==0) throw new IOException();
+        Interlocked.CompareExchange(ref firstWrite,Environment.TickCount64,0);
+    }
+
+    internal static int[] StripOffsets(double[] positions)
+    {
+        var order=Enumerable.Range(0,positions.Length).OrderBy(i=>positions[i]).ToArray();
+        var steps=order.Zip(order.Skip(1),(a,b)=>positions[b]-positions[a]).Where(d=>d>0).Order().ToArray();
+        var result=new int[order.Length];
+        if(steps.Length==0) return result;
+        double gap=steps[(steps.Length-1)/2]*2.5;
+        for(int start=0;start<order.Length;) {
+            int end=start+1;
+            while(end<order.Length && positions[order[end]]-positions[order[end-1]]<=gap) end++;
+            for(int i=start;i<end;i++) result[order[i]]=(i-start)*Rainbow.Turn/(end-start);
+            start=end;
+        }
+        return result;
+    }
+
+    void Scan(GCHandle handle)
+    {
+        layouts.Clear();
         int filter=-1;
         if(CorsairGetDevices(ref filter,devices.Length,devices,out int count)!=0 || count is <1 or >64)
             throw new IOException();
         var positions=new Position[512];
-        var leds=new Led[positions.Length];
-        var handle=GCHandle.Alloc(devices,GCHandleType.Pinned);
-        int applied=0;
-        try
-        {
-            for(int i=0;i<count;i++)
+        for(int i=0;i<count;i++)
             {
                 // Mainboard and graphics lighting are managed separately via Aura.
                 if(devices[i].Type is 512 or 1024) continue;
                 nint id=handle.AddrOfPinnedObject()+i*Marshal.SizeOf<Device>()+4;
                 if(CorsairGetLedPositions(id,positions.Length,positions,out int length)!=0 || length is <1 or >512) continue;
-                for(int j=0;j<length;j++)
-                    leds[j]=new(){Id=positions[j].Id,R=(byte)color,G=(byte)(color>>8),B=(byte)(color>>16),A=255};
-                if(CorsairSetLedColors(id,length,leds)==0) {
-                    applied++;
-                    if(devices[i].Type==128) memorySession=current;
+                // Follow physical coordinates, including reversed strips. On DIMMs
+                // sweep up each stick with a small phase shift between slots.
+                var points=positions.Take(length).ToArray();
+                double left=points.Min(p=>p.X),top=points.Min(p=>p.Y);
+                double w=points.Max(p=>p.X)-left,h=points.Max(p=>p.Y)-top;
+                // A controller reports LED runs separated by a gap wider than
+                // the normal pitch. Give each run a complete, continuous turn.
+                var offsets=devices[i].Type==64 && h==0 ? StripOffsets(points.Select(p=>p.X).ToArray()) : new int[length];
+                var leds=new Led[length];
+                for(int j=0;j<length;j++) {
+                    leds[j]=new(){Id=points[j].Id,A=255};
+                    if(devices[i].Type==64 && h==0 && w>0) continue;
+                    double x=(points[j].X-left)/Math.Max(w,1),y=(points[j].Y-top)/Math.Max(h,1);
+                    double fraction=w==0 && h==0 ? (double)j/length :
+                        devices[i].Type==128 ? (1-y)*0.9+x*0.22 :
+                        (w>=h ? x : y)*0.95;
+                    offsets[j]=(int)(fraction*Rainbow.Turn)%Rainbow.Turn;
                 }
+                layouts.Add(new(i,leds,offsets));
             }
-        }
-        finally { handle.Free(); }
-        if(applied==0) throw new IOException();
-        Interlocked.CompareExchange(ref firstWrite,Environment.TickCount64,0);
     }
 
     public Task Release()
@@ -176,6 +258,7 @@ sealed class Icue : IReconnectableRgb
             CorsairDisconnect();
         }
         Interlocked.Exchange(ref firstWrite,0);
+        layouts.Clear();
         connected=false;
         ready=null;
         state=0;

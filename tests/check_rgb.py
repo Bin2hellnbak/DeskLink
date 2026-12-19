@@ -132,6 +132,24 @@ async def check():
     await coordinator._async_update_data()
     assert not sent
 
+    coordinator.rgb = {k: dict(data[k], effect="solid") for k in ("aura", "icue")}
+    coordinator.online = False
+    coordinator.data = coordinator._offline()
+    assert light.effect_list == ["Solid","Rainbow cycle","Rainbow wave","Vendor profile"]
+    for name, mode in (("Rainbow cycle","cycle"), ("Rainbow wave","wave")):
+        await light.async_turn_on(effect=name)
+        await light.async_turn_on(brightness=100)
+        assert light.effect == name and coordinator.pending["effect"] == mode
+        await light.async_turn_off()
+        assert not light.is_on and coordinator.pending["effect"] == mode
+        await light.async_turn_on()
+        assert light.effect == name
+    await coordinator._async_update_data()
+    assert sent["icue"]["effect"] == sent["aura"]["effect"] == "wave"
+    coordinator.online = False
+    await light.async_turn_on(rgb_color=(1,2,3))
+    assert light.effect == "Solid"
+
 
 async def migration():
     code = (Path(__file__).resolve().parents[1] / "custom_components/desklink/__init__.py").read_text()

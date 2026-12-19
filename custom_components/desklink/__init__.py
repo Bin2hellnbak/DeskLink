@@ -130,6 +130,8 @@ class Coordinator(DataUpdateCoordinator):
                     if key != "light":
                         data[key]["controlled"] = False
                 else:
+                    if key != "light" and "effect" in self.pending:
+                        data[key]["effect"] = self.pending["effect"]
                     data[key].update(self.pending["color"], level=self.pending["brightness"],
                                      enabled=self.pending["state"] == "ON", controlled=key != "light")
         return data
@@ -166,7 +168,9 @@ class Coordinator(DataUpdateCoordinator):
             state = await self.api.request("state?rgb=pending" if replay else "state")
             if replay:
                 targets = [key for key in ("icue", "chroma", "aura", "light")
-                           if state.get(key) is not None and not (key == "light" and self.pending.get("release"))]
+                           if state.get(key) is not None and not (key == "light" and (
+                               self.pending.get("release") or (self.pending.get("state") == "ON"
+                               and self.pending.get("effect") in ("cycle", "wave"))))]
                 errors = await self._send_rgb(targets, self.pending)
                 for error in errors.values():
                     if not isinstance(error, StoredByPc):

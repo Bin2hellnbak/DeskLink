@@ -33,13 +33,27 @@ begin
   Result := Exec(ExpandConstant('{sys}\sc.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
+var
+  Upgrading: Boolean;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Image: String;
 begin
   Result := '';
   if CompareText(ExpandConstant('{app}'), ExpandConstant('{commonpf64}\DeskLink Aura')) <> 0 then
     Result := 'DeskLink Aura must be installed in Program Files.'
-  else if SC('query DeskLinkAura') then
-    Result := 'Remove the existing DeskLink Aura service in Installed apps before reinstalling.';
+  else if SC('query DeskLinkAura') then begin
+    if not RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\DeskLinkAura', 'ImagePath', Image)
+       or (CompareText(Image, '"' + ExpandConstant('{app}\DeskLinkAura.exe') + '"') <> 0)
+       or not FileExists(ExpandConstant('{app}\owner.sid')) then begin
+      Result := 'Unexpected DeskLink Aura installation. Check the service path.';
+      Exit;
+    end;
+    Upgrading := True;
+    SC('stop DeskLinkAura');
+    Sleep(3500);
+  end;
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
@@ -48,6 +62,10 @@ var
   Host: String;
 begin
   if Step <> ssPostInstall then Exit;
+  if Upgrading then begin
+    if not SC('start DeskLinkAura') then RaiseException('Could not restart DeskLink Aura.');
+    Exit;
+  end;
   Host := ExpandConstant('{app}\DeskLinkAura.exe');
   if not Exec(Host, '--owner', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     RaiseException('Cannot restrict the lighting pipe to this account.');
