@@ -66,6 +66,17 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
         for(int i=3;i<89;i++) b[89]^=b[i];
         return b;
     }
+    // Volatile extended matrix static effect. One transaction covers all
+    // three strips, even when a game stalls the renderer between USB writes.
+    internal static byte[] Solid(int color)
+    {
+        var b=new byte[91];
+        b[2]=31;b[6]=9;b[7]=15;b[8]=2;b[11]=1;b[14]=1;
+        b[15]=(byte)color;b[16]=(byte)(color>>8);b[17]=(byte)(color>>16);
+        for(int i=3;i<89;i++) b[89]^=b[i];
+        return b;
+    }
+
     // VendorLight serializes requests. A single writer owns the case across
     // every effect, so the last wave frame cannot overwrite a new solid colour.
     sealed record Request(int? Uniform,int Level)
@@ -93,7 +104,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                 worker.Start();
             } else changed.Set();
         }
-        try {return await request.Applied.Task.WaitAsync(TimeSpan.FromMilliseconds(750));}
+        try {return await request.Applied.Task.WaitAsync(TimeSpan.FromSeconds(2));}
         catch(TimeoutException) {return false;}
     }
 
@@ -108,7 +119,11 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
     internal static bool Displaced(ReadOnlySpan<byte> ack,int color)
     {
         if(ack.Length!=91 || ack[1]!=2 || ack[7]!=15) return false;
-        if(ack[8]==2) return ack[11]!=8;
+        if(ack[8]==2) {
+            if(ack[11]==1 && ack[6]==9 && ack[14]==1)
+                return (ack[15]|ack[16]<<8|ack[17]<<16)!=color;
+            return ack[11]!=8;
+        }
         if(ack[8]!=3 || ack[11]>3 || ack[12]>ack[13] || ack[13]>15) return false;
         for(int n=14;n<=14+3*(ack[13]-ack[12]);n+=3)
             if((ack[n]|ack[n+1]<<8|ack[n+2]<<16)!=color) return true;
@@ -125,7 +140,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
             void Wait(long microseconds)
             {
                 long due=-10*microseconds;
-                if(!SetWaitableTimer(timer.SafeWaitHandle,ref due,0,0,0,false) || !timer.WaitOne(100))
+                if(!SetWaitableTimer(timer.SafeWaitHandle,ref due,0,0,0,false) || !timer.WaitOne(1000))
                     throw new IOException();
             }
             var reply=new byte[91];
@@ -134,32 +149,47 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
             long next=0;
             int failures=0;
             bool active=false;
+            bool? staticSupported=null;
+            bool Send(byte[] report)
+            {
+                for(int attempt=0;attempt<4;attempt++) {
+                    if(!HidD_SetFeature(file,report,91)) throw new IOException();
+                    Wait(1600);
+                    reply[0]=0;
+                    if(HidD_GetFeature(file,reply,91) && reply[1]==2 && reply[7]==15 &&
+                        reply[8]==report[8] && reply[11]==report[11] &&
+                        (report[8]!=2 || report[11]!=1 || reply.AsSpan(14,4).SequenceEqual(report.AsSpan(14,4))))
+                        return true;
+                }
+                return false;
+            }
             while(!stopping) {
                 var request=current!;
                 long now=clock.Elapsed.Ticks/10;
                 int phase=(int)((origin+now)%6000000*Rainbow.Turn/6000000);
                 int level=request.Level;
                 bool complete=true;
+                bool solid=request.Level==0 && staticSupported!=false;
+                if(solid) {
+                    solid=Send(Solid(request.Uniform??0));
+                    active=false;
+                    // Once supported, never switch back to interleaved rows on
+                    // a late acknowledgement. Retry the complete colour instead.
+                    if(solid) staticSupported=true;
+                    else if(staticSupported==true) complete=false;
+                    else staticSupported=false;
+                }
                 // Stay in custom mode between frames. Re-selecting it for
                 // every frame can interrupt the case's visible output.
-                for(int row=0;row<(active ? 4 : 5);row++) {
-                    if(stopping) return;
-                    var report=Report(row,phase,level,request.Uniform);
-                    bool accepted=false;
-                    for(int attempt=0;attempt<4;attempt++) {
-                        if(!HidD_SetFeature(file,report,91)) throw new IOException();
-                        Wait(1600);
-                        reply[0]=0;
-                        if(HidD_GetFeature(file,reply,91) && reply[1]==2 && reply[7]==15 &&
-                            reply[8]==report[8] && reply[11]==report[11]) {
-                            accepted=true;
-                            break;
-                        }
+                if(complete && !solid) {
+                    for(int row=0;row<(active ? 4 : 5);row++) {
+                        if(stopping) return;
+                        if(!Send(Report(row,phase,level,request.Uniform))) {complete=false;break;}
                     }
-                    if(!accepted) {complete=false;break;}
                 }
                 if(complete) {
-                    active=true;
+                    active=!solid;
+                    request.Applied.TrySetResult(true);
                     request.Applied.TrySetResult(true);
                     if(request.Level==0) {
                         failures=0;
@@ -167,7 +197,7 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                         // device or displaced frame without resending the colour.
                         int misses=0;
                         while(!stopping && ReferenceEquals(request,current)) {
-                            if(changed.WaitOne(5000)) continue;
+                            if(changed.WaitOne(1000)) continue;
                             if(stopping || !ReferenceEquals(request,current)) break;
                             reply[0]=0;
                             if(!HidD_GetFeature(file,reply,91)) {
@@ -175,7 +205,8 @@ sealed class O11Wave(SafeFileHandle file):IDisposable
                                 continue;
                             }
                             misses=0;
-                            if(!Displaced(reply,request.Uniform??0)) continue;
+                            if(!Displaced(reply,request.Uniform??0) &&
+                                !(solid && reply[1]==2 && reply[7]==15 && reply[8]==2 && reply[11]==8)) continue;
                             if(reply[8]==3 && reply[11]<3) Wait(10000);
                             if(reply[8]==2) active=false;
                             break;

@@ -12,6 +12,7 @@ interface IRgbDriver
     Task Mix(int color,int phase,int level)=>Set(Rainbow.Overlay(color,phase,level));
     Task Release();
     Task Check() => Task.CompletedTask;
+    bool RefreshSolid => false;
 }
 
 sealed class Chroma : IRgbDriver,IDeviceDriver
@@ -35,6 +36,7 @@ sealed class Chroma : IRgbDriver,IDeviceDriver
     string? session;
     O11Wave? chassis;
     long retrySession;
+    int missedHeartbeats;
     long nextProbe;
     internal bool DirectCase=>chassis!=null;
 
@@ -94,6 +96,7 @@ sealed class Chroma : IRgbDriver,IDeviceDriver
             });
             var info=await registration.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
             session=Validate(info.GetProperty("uri").GetString());
+            missedHeartbeats=0;
         }
     }
 
@@ -193,13 +196,26 @@ sealed class Chroma : IRgbDriver,IDeviceDriver
                 retrySession=Environment.TickCount64+15000;
                 try {await Register();} catch {return;}
                 await Task.Delay(200);
+                if(targets!.Length>1)
+                    await PaintAll(last.Color,last.Phase,last.Level,last.Wave);
                 await chassis.Restore();
                 return;
             }
         }
-        using var reply=await Client.PutAsync(session+"/heartbeat",null);
-        var result=await reply.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
-        if(!result.TryGetProperty("tick",out _)) throw new IOException();
+        try {
+            using var reply=await Client.PutAsync(session+"/heartbeat",null);
+            var result=await reply.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+            if(!result.TryGetProperty("tick",out _)) throw new IOException();
+            missedHeartbeats=0;
+        }
+        catch when(chassis!=null) {
+            // A slow or expired REST session must not drop a healthy USB
+            // connection or fade the case up from black during game launch.
+            if(++missedHeartbeats<2) return;
+            try {await EndSession();} catch {}
+            retrySession=0;
+            if(painted.Count!=0) painted.Clear();
+        }
     }
 
     public async Task Release()

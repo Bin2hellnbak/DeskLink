@@ -81,6 +81,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         }
     }
 
+    bool IRgbDriver.RefreshSolid=>Streaming;
     internal bool Static=>status.StartsWith("Static",StringComparison.Ordinal);
     internal bool Streaming=>status.StartsWith("Direct",StringComparison.Ordinal);
     internal static int Pack(int phase,int level)=>1<<24 | level<<16 | phase;
@@ -137,6 +138,7 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
         var direct=blend;
         bool cold=true;
         ulong lastMask=0,lastAck=0;
+        long partialSince=0;
         try {
             if(tryDirect) {
                 status="Connecting to direct Aura";
@@ -183,6 +185,12 @@ sealed class AuraDriver(Func<bool>? waitForCorsair=null) : IRgbDriver,IDeviceDri
                             await direct.ReadExactlyAsync(response,timeout.Token);
                             ulong ack=BitConverter.ToUInt64(response);
                             if((ack & ~mask)!=0 || (mask!=0 && ack==0)) throw new IOException();
+                            if(mask==ack || mask!=lastMask) partialSince=0;
+                            if(mask!=ack) {
+                                long now=Environment.TickCount64;
+                                if(partialSince==0) partialSince=now;
+                                else if(now-partialSince>=10000) throw new IOException();
+                            }
                             if(cold || mask!=lastMask || ack!=lastAck) {
                                 lastMask=mask;lastAck=ack;
                                 var selected=inventory.Where((d,i)=>(ack&(1UL<<i))!=0).ToArray();

@@ -96,6 +96,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     CancellationTokenSource? monitor;
     int? appliedRevision;
     long retryAt;
+    long lastAuraFailure;
     long restoreDeadline;
     LightFrame shown,from;
     long? fadeStart;
@@ -275,12 +276,27 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
                     appliedRevision=0;
                     error=null;
                     signal();
-                } else await driver.Check();
+                } else {
+                    await driver.Check();
+                    // A live service PID does not mean the pipe or device still
+                    // has our colour. Reassert the current endpoint through the
+                    // existing SDK session. Never restart a fade or a wave here.
+                    if(driver.RefreshSolid && !fading && !target.Animated) {
+                        long now=Environment.TickCount64;
+                        await Write(LightFrame.Target(target,now),now);
+                    }
+                }
             }
             catch {
                 try {await driver.Release();} catch {}
                 Waiting();
-                if(driver is AuraDriver) retryAt=Environment.TickCount64+30000;
+                if(driver is AuraDriver) {
+                    long now=Environment.TickCount64;
+                    // Recover a broken session promptly. Back off repeated scans,
+                    // which can compete with Corsair for the RAM controller.
+                    if(lastAuraFailure!=0 && now-lastAuraFailure<60000) retryAt=now+30000;
+                    lastAuraFailure=now;
+                }
             }
             return;
         }
@@ -417,7 +433,7 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
     async Task MonitorSession(CancellationToken stop)
     {
         try {
-            using var timer=new PeriodicTimer(TimeSpan.FromSeconds(driver is IReconnectableRgb ? 1 : 5));
+            using var timer=new PeriodicTimer(TimeSpan.FromSeconds(driver is IReconnectableRgb ? 1 : driver is Chroma ? 2 : 5));
             while(await timer.WaitForNextTickAsync(stop))
             {
                 await gate.WaitAsync(stop);
@@ -449,7 +465,8 @@ sealed class VendorLight(string flag,IRgbDriver driver,Action signal,Task? start
             else
             {
                 var target=state.Apply(payload);
-                if(target==state && (suspended || driver is AuraDriver && appliedRevision!=null)) return 204;
+                if(target==state && suspended) return 204;
+                if(target==state && driver is AuraDriver && appliedRevision!=null && (fading || target.Animated)) return 204;
                 if(target!=state) await SaveOverride(target);
                 if(suspended) {
                     Track(target,appliedRevision);

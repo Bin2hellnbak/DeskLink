@@ -512,7 +512,24 @@ try {
     const string solid="""{"state":"ON","brightness":50,"color":{"r":255,"g":0,"b":100}}""";
     Check(await rgb.Command(solid,()=>false)==403 && mock.Last==null);
     Check(await rgb.Command(solid,()=>true)==204 && mock.Last==0x320080);
+    mock.Last=0;
+    await rgb.Tick();
+    Check(mock.Last==0); // Single-write drivers must stay idle.
+    mock.RefreshSolid=true;
+    await rgb.Tick();
+    Check(mock.Last==0x320080);
+    await rgb.Suspend(locked:true);
+    await rgb.Tick();
+    mock.Last=123;
+    await rgb.Tick();
+    Check(mock.Last==0);
+    await rgb.Wake();
+    Check(mock.Last==0x320080);
     Check(await rgb.Command("""{"state":"OFF"}""",()=>true)==204 && mock.Last==0);
+    mock.Last=123;
+    await rgb.Tick();
+    Check(mock.Last==0);
+    mock.RefreshSolid=false;
     Check(await rgb.Command("""{"state":"ON"}""",()=>true)==204 && mock.Last==0x320080);
     Check(await rgb.Command("""{"release":true}""",()=>true)==204 && mock.Last==null);
     mock.Fail=true;
@@ -664,6 +681,13 @@ Check(O11Wave.Displaced(caseAck,0xFF0000));
 caseAck[13]=255;
 Check(!O11Wave.Displaced(caseAck,0xFF0000));
 foreach(int solid in new[]{0,0xFF3300,0x0080FF}) {
+    var packet=O11Wave.Solid(solid);
+    Check(packet.Length==91 && packet[6]==9 && packet[7]==15 && packet[8]==2);
+    Check(packet[9]==0 && packet[10]==0 && packet[11]==1 && packet[14]==1);
+    Check(packet[15]==(byte)solid && packet[16]==(byte)(solid>>8) && packet[17]==(byte)(solid>>16));
+    Check(packet.Skip(3).Take(87).Aggregate(0,(a,b)=>a^b)==0);
+    packet[1]=2;
+    Check(!O11Wave.Displaced(packet,solid) && O11Wave.Displaced(packet,solid^1));
     for(int row=0;row<4;row++) {
         var frame=O11Wave.Report(row,777,0,solid);
         for(int col=0;col<16;col++) {
@@ -858,6 +882,7 @@ sealed class ReconnectingRgb : IReconnectableRgb
 sealed class FakeRgb : IRgbDriver
 {
     public int? Last;
+    public bool RefreshSolid {get;set;}
     public bool Fail;
     public Task Check()=>Fail ? Task.FromException(new IOException()) : Task.CompletedTask;
     public Task Set(int color){if(Fail) throw new IOException(); Last=color;return Task.CompletedTask;}
