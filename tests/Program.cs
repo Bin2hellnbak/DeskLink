@@ -3,6 +3,14 @@ using Microsoft.Win32;
 using System.Text.Json;
 
 void Check(bool ok) { if (!ok) throw new Exception("Check failed"); }
+if(args.Contains("--check-updates")){
+    var live=await Update.Check(CancellationToken.None);
+    Console.WriteLine($"Verified release metadata for {live?.Version} ({live?.Size} bytes)");
+    return;
+}
+await UpdateTests.Run();
+if(args.Contains("--update-tests")) return;
+
 Check(SessionNames.Fallback(@"C:\Apps\music_player.exe")=="Music player");
 Check(SessionNames.Fallback("Vendor.Sample_123!App")=="Sample");
 Check(SessionNames.Fallback("308046B0AF4A39CB")=="Media player");

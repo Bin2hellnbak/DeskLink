@@ -1,4 +1,4 @@
-param([string]$Compiler = 'ISCC.exe', [string]$Output = 'bin\Setup')
+param([string]$Compiler = 'ISCC.exe', [string]$Output = 'bin\Setup', [switch]$Online, [string]$Previous)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
@@ -16,7 +16,13 @@ try {
     if ($LASTEXITCODE) { throw 'CPU service build failed' }
     & $Compiler /Qp "/O$payload" "/DAppVersion=$version" "/DPayload=$cpu" "$PSScriptRoot\Cpu.iss"
     if ($LASTEXITCODE) { throw 'CPU setup failed' }
-    & $Compiler /Qp "/O$out" "/DAppVersion=$version" "/DPayload=$payload" "$PSScriptRoot\DeskLink.iss"
+    if($Online -and (Get-ChildItem $out -Filter 'DeskLink-*.zip')){ throw 'Use an empty online output directory' }
+    $options=@()
+    if($Online){
+        $stage=& "$PSScriptRoot\packs.ps1" -Payload $payload -Output $out -Version $version -Previous $Previous -Cpu $cpu
+        $options+=("/DPacks=$stage")
+    }
+    & $Compiler @options /Qp "/O$out" "/DAppVersion=$version" "/DPayload=$payload" "$PSScriptRoot\DeskLink.iss"
     if ($LASTEXITCODE) { throw 'Inno Setup failed' }
     Get-FileHash (Join-Path $out 'DeskLink-Setup-x64.exe')
 } finally {

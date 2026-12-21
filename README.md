@@ -6,9 +6,13 @@ A WinUI 3 tray app and one local Home Assistant integration. No broker, cloud ac
 
 Download **DeskLink-Setup-x64.exe** from [GitHub Releases](https://github.com/Bin2hellnbak/DeskLink/releases/latest). Run it on Windows 11 x64, then open **DeskLink** from Start. The installer is unsigned. Compare its SHA-256 with the release checksum before running it.
 
-The installer includes .NET and the Windows App SDK. It installs for your Windows account in `%LOCALAPPDATA%\Programs\DeskLink`, adds a Start menu shortcut and offers an optional desktop shortcut. Fresh installations start silently at sign-in. Existing pairing and startup preferences are preserved. Exit any older portable copy before installing.
+Setup downloads .NET, the Windows App SDK and optional CPU helper installer files as needed. Keep an internet connection during installation. It installs for your Windows account in `%LOCALAPPDATA%\Programs\DeskLink`, adds a Start menu shortcut and offers an optional desktop shortcut. Fresh installations start silently at sign-in. Existing pairing and startup preferences are preserved. Exit any older portable copy before installing.
 
-For updates, run the next installer. To uninstall, go to **Settings → Apps → Installed apps → DeskLink → Uninstall**. This removes the installed app, shortcuts and its startup entry. Pairing and preferences remain under `%LOCALAPPDATA%\DeskLink` for reinstall. For complete removal, revoke access in DeskLink first, remove the Home Assistant entry, uninstall the app and delete that settings folder.
+DeskLink checks GitHub for stable Windows releases 30 seconds after starting and every 24 hours. Open DeskLink to see the result, disable automatic checks or check manually. Choose **Install update** and confirm to download and restart in the tray. No installation runs without confirmation. The installer checks every dependency against its expected SHA-256 and downloads only missing or changed component packs. The app and setup engine ship together in each release. Home Assistant and SimpleSyncRGB update separately.
+
+DeskLink verifies the installer against the size and SHA-256 published by GitHub over HTTPS. This trusts the repository and GitHub account. It does not provide an independent publisher signature. Update checks send the app version to GitHub. Pairing secrets and PC readings stay out of these requests.
+
+To upgrade an older copy without the updater, run the latest installer once. To uninstall, go to **Settings → Apps → Installed apps → DeskLink → Uninstall**. This removes the installed app, shortcuts and its startup entry. Pairing and preferences remain under `%LOCALAPPDATA%\DeskLink` for reinstall. For complete removal, revoke access in DeskLink first, remove the Home Assistant entry, uninstall the app and delete that settings folder.
 
 ## Install with HACS
 
@@ -147,5 +151,7 @@ Only local IPv4 and loopback requests are accepted. The API permits GET /v1/stat
     python tests/check_player.py
     python tests/check_queue.py
     python tests/check_audio.py  # requires aiohttp
+
+The release workflow builds the small online installer with PowerShell 7 and reuses archives listed in the previous release’s `DeskLink-packs.json`. Keep referenced release assets available for fresh installs and repairs. Only changed packs are uploaded. A normal local build without `-Online` still creates a standalone offline installer.
 
 Tests use port 48527. They use temporary credentials and simulated lighting settings. The Python checks use stand-ins for Home Assistant.

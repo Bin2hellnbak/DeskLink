@@ -42,6 +42,64 @@ public partial class App : Application
             Refresh();
         };
         if (!Environment.GetCommandLineArgs().Contains("--startup")) RequestShow();
+        if(Update.Installed) _=WatchUpdates(cancel.Token);
+    }
+
+    Update? availableUpdate;
+    TextBlock? updateText;
+    Button? updateButton;
+    bool updating;
+    string updateStatus="";
+
+    void ShowUpdateStatus(string message)
+    {
+        updateStatus=message;
+        if(updateText!=null) updateText.Text=message;
+        if(updateButton!=null){
+            updateButton.IsEnabled=!updating;
+            updateButton.Content=availableUpdate==null?"Check for updates":"Install update";
+        }
+    }
+
+    async Task WatchUpdates(CancellationToken token)
+    {
+        try {
+            await Task.Delay(TimeSpan.FromSeconds(30),token);
+            await Task.Run(Update.Clean,token);
+            while(!token.IsCancellationRequested){
+                if(Update.Automatic && !updating) await CheckUpdates(token);
+                await Task.Delay(TimeSpan.FromHours(24),token);
+            }
+        } catch(OperationCanceledException) {}
+    }
+
+    async Task CheckUpdates(CancellationToken token)
+    {
+        updating=true;
+        ShowUpdateStatus("Checking GitHub…");
+        try {
+            availableUpdate=await Update.Check(token);
+            updateStatus=availableUpdate is {} next?$"DeskLink {next.Version} is available.":"You're up to date.";
+        } catch {updateStatus="Couldn’t check for updates. Try again later.";}
+        finally {updating=false;if(!quitting) ShowUpdateStatus(updateStatus);}
+    }
+
+    async void UpdateClick(object sender,RoutedEventArgs args)
+    {
+        if(updating || quitting) return;
+        if(availableUpdate is not {} next){await CheckUpdates(cancel!.Token);return;}
+        updating=true;
+        ShowUpdateStatus(updateStatus);
+        try {
+            var prompt=new ContentDialog {XamlRoot=window.Content.XamlRoot,
+                Title=$"Install DeskLink {next.Version}?",
+                Content=$"Download the {next.Size/1048576.0:F1} MB installer and any changed components? DeskLink will briefly disconnect from Home Assistant and restart in the tray. Your settings will stay in place.",
+                PrimaryButtonText="Install and restart",CloseButtonText="Not now",DefaultButton=ContentDialogButton.Close};
+            if(await prompt.ShowAsync()!=ContentDialogResult.Primary || quitting) return;
+            ShowUpdateStatus("Downloading and verifying the installer…");
+            await next.Install(()=>!quitting && !bridge.Countdown.Pending,cancel!.Token);
+        } catch {updateStatus=bridge.Countdown.Pending?"Wait for the power countdown to finish.":"Update couldn’t finish. Try again later.";}
+        finally {updating=false;if(!quitting) ShowUpdateStatus(updateStatus);}
     }
 
     bool quitting;
@@ -225,6 +283,17 @@ public partial class App : Application
         var startLabels=Labels("Start at sign-in");
         startLabels.Children.Add(help);
         connect.Children.Add(Line(startLabels,startup));
+        if(Update.Installed){
+            Option(connect,"Automatically check for updates","Ask before installing. Check at startup and once a day.",
+                ()=>Update.Automatic,value=>{Update.Automatic=value;return Task.CompletedTask;});
+            var labels=Labels($"DeskLink {Update.Current.ToString(3)}");
+            updateText=Hint(updateStatus);
+            labels.Children.Add(updateText);
+            updateButton=new Button();
+            updateButton.Click+=UpdateClick;
+            connect.Children.Add(Line(labels,updateButton));
+            ShowUpdateStatus(updateStatus);
+        }
         stack.Children.Add(connect);
 
         stack.Children.Add(new TextBlock {Text="Share with Home Assistant",FontSize=18,
