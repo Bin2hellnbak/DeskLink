@@ -12,7 +12,8 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Missing $file" }
     }
     $cpu=Join-Path $PWD 'bin\DeskLinkCpu'
-    dotnet publish installer/Cpu/DeskLinkCpu.csproj -c Release -o $cpu
+    # Keep unrelated main-app commits out of the helper binary and its PDB identity.
+    dotnet publish installer/Cpu/DeskLinkCpu.csproj -c Release -o $cpu -p:IncludeSourceRevisionInInformationalVersion=false -p:DebugType=None -p:DebugSymbols=false
     if ($LASTEXITCODE) { throw 'CPU service build failed' }
     & $Compiler /Qp "/O$payload" "/DAppVersion=$version" "/DPayload=$cpu" "$PSScriptRoot\Cpu.iss"
     if ($LASTEXITCODE) { throw 'CPU setup failed' }
