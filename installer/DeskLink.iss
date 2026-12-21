@@ -79,6 +79,22 @@ begin
 end;
 
 #ifdef Packs
+var
+  ComponentPage: TOutputProgressWizardPage;
+
+procedure InitializeWizard;
+begin
+  ComponentPage := CreateOutputProgressPage('Preparing DeskLink',
+    'Setup downloads only missing or changed components.');
+end;
+
+function ComponentProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+begin
+  if ProgressMax > 0 then
+    ComponentPage.SetProgress(Progress, ProgressMax);
+  Result := True;
+end;
+
 procedure EnsurePack(Name, Version, Digest: String);
 var
   Lines: TArrayOfString;
@@ -91,8 +107,12 @@ begin
   for I := 0 to GetArrayLength(Lines)-1 do begin
     Target := ExpandConstant('{app}\') + Copy(Lines[I], 66, MaxInt);
     if (not FileExists(Target)) or (CompareText(GetSHA256OfFile(Target), Copy(Lines[I],1,64)) <> 0) then begin
+      if Name = 'runtime' then ComponentPage.SetText('Downloading .NET', '')
+      else if Name = 'winui' then ComponentPage.SetText('Downloading Windows app components', '')
+      else ComponentPage.SetText('Downloading the CPU sensor setup files', '');
+      ComponentPage.SetProgress(0, 100);
       DownloadTemporaryFile('https://github.com/Bin2hellnbak/DeskLink/releases/download/v' +
-        Version + '/DeskLink-' + Name + '.zip', Name + '.zip', Digest, nil);
+        Version + '/DeskLink-' + Name + '.zip', Name + '.zip', Digest, @ComponentProgress);
       Exit;
     end;
   end;
@@ -103,11 +123,17 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
 #ifdef Packs
+  ComponentPage.Show;
   try
+    try
+      ComponentPage.SetText('Checking installed components', '');
 #include AddBackslash(Packs) + "prepare.iss"
-  except
-    Result := GetExceptionMessage;
-    Exit;
+    except
+      Result := 'DeskLink could not prepare its components. Check your internet connection and try again.' + #13#10#13#10 + GetExceptionMessage;
+      Exit;
+    end;
+  finally
+    ComponentPage.Hide;
   end;
 #endif
   if IsUpdate and (not CheckForMutexes('Local\DeskLink.Lighting')) then begin

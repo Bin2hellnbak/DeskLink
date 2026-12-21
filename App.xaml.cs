@@ -16,6 +16,7 @@ public partial class App : Application
     readonly Bridge bridge=new();
     CancellationTokenSource? cancel;
     Task running = Task.CompletedTask;
+    string discovery="Starting local discovery…";
     TextBlock status = new(){ TextWrapping=TextWrapping.Wrap, MaxLines=3 };
     readonly DispatcherTimer timer = new(){Interval=TimeSpan.FromSeconds(2)};
 
@@ -35,7 +36,7 @@ public partial class App : Application
         cancel=new();
         var queue=window.DispatcherQueue;
         running=Task.WhenAll(
-            Task.Run(()=>bridge.Run(s=>queue.TryEnqueue(()=>status.Text=s),cancel.Token)),
+            Task.Run(()=>bridge.Run(s=>queue.TryEnqueue(()=>discovery=s),cancel.Token)),
             Task.Run(()=>ProfileCommand.Listen(bridge.Profiles,cancel.Token)));
         timer.Tick += async (_,_)=>{
             if(bridge.Profiles.State.Options.Length!=0) await Task.Run(bridge.Profiles.Refresh);
@@ -226,29 +227,67 @@ public partial class App : Application
         var connect=new StackPanel {Spacing=10,Padding=new Thickness(18,14,18,16),CornerRadius=new(8),
             Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"]};
         var connection=Labels("Home Assistant");
-        connection.Children.Add(status);
-        connect.Children.Add(connection);
-        connect.Children.Add(Hint("To pair, choose DeskLink in Devices & services and paste your private key."));
+        var state=Hint(discovery);
+        connection.Children.Add(state);
+        var guide=new StackPanel {Spacing=8};
+        var guideButton=new Button();
+        connect.Children.Add(Line(connection,guideButton));
+        connect.Children.Add(guide);
+        void ShowGuide(bool show){
+            guide.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+            guideButton.Content=show?"Hide setup":"Setup guide";
+        }
+        guideButton.Click+=(_,_)=>ShowGuide(guide.Visibility!=Visibility.Visible);
+        HyperlinkButton Link(string text,string url)=>new() {Content=text,NavigateUri=new Uri(url)};
+        guide.Children.Add(Line(Labels("1. Install the integration",
+            "In HACS, download DeskLink and restart Home Assistant. Already installed? Skip to step 2."),
+            Link("Open HACS","https://my.home-assistant.io/redirect/hacs_repository/?owner=Bin2hellnbak&repository=DeskLink&category=integration")));
+        var pair=Labels("2. Pair this PC");
+        var instructions=Hint("");
+        pair.Children.Add(instructions);
+        guide.Children.Add(Line(pair,Link("Devices & services","https://my.home-assistant.io/redirect/integrations/")));
+        guide.Children.Add(Link("Setup help and manual installation","https://github.com/Bin2hellnbak/DeskLink#connect"));
         var actions=new StackPanel {Orientation=Orientation.Horizontal,Spacing=10};
         var copy=new Button {Content="Copy pairing key",Style=(Style)Resources["AccentButtonStyle"]};
         copy.Click+=(_,_)=>{
             try {
-                if(bridge.PairingKey.Length==0) return;
+                var key=bridge.PairingKey;
+                if(key.Length==0) return;
                 var data=new Windows.ApplicationModel.DataTransfer.DataPackage();
-                data.SetText(bridge.PairingKey);
-                Windows.ApplicationModel.DataTransfer.Clipboard.SetContentWithOptions(data,new(){IsAllowedInHistory=false,IsRoamable=false});
-                status.Text="Key copied · PC "+bridge.PairingKey[..12];
-            } catch {status.Text="Clipboard unavailable";}
+                data.SetText(key);
+                status.Text=Windows.ApplicationModel.DataTransfer.Clipboard.SetContentWithOptions(data,new(){IsAllowedInHistory=false,IsRoamable=false})
+                    ?"Pairing key copied. Paste it only into Home Assistant.":"Clipboard unavailable. Try again.";
+            } catch {status.Text="Clipboard unavailable. Try again.";}
         };
         var reset=new Button {Content="Revoke access"};
         reset.Click+=async (_,_)=>{
             var dialog=new ContentDialog {XamlRoot=stack.XamlRoot,Title="Revoke access?",Content="Remove DeskLink from Home Assistant and pair again to reconnect.",PrimaryButtonText="Revoke",CloseButtonText="Cancel"};
             if(await dialog.ShowAsync()==ContentDialogResult.Primary)
-                try {bridge.Revoke();status.Text="Access revoked. Copy the new key to pair again.";} catch {status.Text="Could not revoke access.";}
+                try {bridge.Revoke();ShowGuide(true);Refresh();status.Text="Access revoked. Copy the new key to pair again.";} catch {status.Text="Could not revoke access.";}
         };
         actions.Children.Add(copy);
         actions.Children.Add(reset);
         connect.Children.Add(actions);
+        connect.Children.Add(status);
+        bool connected=bridge.Connected;
+        ShowGuide(!connected);
+        string? pc=null;
+        sections.Add(()=>{
+            var active=bridge.Connected;
+            if(active && !connected){
+                ShowGuide(false);
+                status.Text="";
+            }
+            connected=active;
+            var message=active?"Connected to Home Assistant":discovery;
+            if(state.Text!=message) state.Text=message;
+            status.Visibility=string.IsNullOrEmpty(status.Text)?Visibility.Collapsed:Visibility.Visible;
+            if(pc==null && bridge.PairingKey.Length>0){
+                pc="PC "+bridge.PairingKey[..12];
+                instructions.Text=$"Copy the key below. In Devices & services, select {pc} under Discovered and paste the key.";
+            }
+            copy.IsEnabled=reset.IsEnabled=pc!=null;
+        });
         var startup=new ComboBox {Width=165};
         startup.Items.Add("Off");
         startup.Items.Add("Standard");

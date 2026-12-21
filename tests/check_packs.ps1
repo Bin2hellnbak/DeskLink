@@ -9,10 +9,10 @@ $source=$source.Replace('AppId={{5DBD4299-D34D-43C3-AC54-CBD498C973AF}',"AppId=T
 $source=$source.Replace('..\DeskLink.ico',"$PWD\DeskLink.ico").Replace('{localappdata}\Programs\DeskLink',"$test\app")
 $source=$source.Substring(0,$source.IndexOf('[Icons]'))+$source.Substring($source.IndexOf('[Code]'))
 $source=$source.Substring(0,$source.IndexOf('  if not StopDeskLink()'))+"end;"
-$source=$source -replace "(?s)DownloadTemporaryFile\(.*?Digest, nil\);",@'
+$source=$source -replace "(?s)DownloadTemporaryFile\(.*?Digest, @ComponentProgress\);",@'
       if not FileCopy(ExpandConstant('{src}\') + 'DeskLink-' + Name + '.zip',ExpandConstant('{tmp}\') + Name + '.zip',False) then RaiseException('Missing test component');
 '@
-if($source.Contains('StopDeskLink() then') -or $source.Contains('[Run]') -or !$source.Contains("Uninstallable=no") -or !$source.Contains("$test\app")){throw "Unsafe fixture"}
+if($source.Contains('DownloadTemporaryFile(') -or $source.Contains('StopDeskLink() then') -or $source.Contains('[Run]') -or !$source.Contains("Uninstallable=no") -or !$source.Contains("$test\app")){throw "Unsafe fixture"}
 $source|Set-Content "$test\test.iss"
 & $Compiler /Qp "/O$test" "/DPacks=$Payload-packs" "/DAppVersion=2.25.0" "/DPayload=$Payload" "$test\test.iss"
 if($LASTEXITCODE){throw 'Fixture compile failed'}

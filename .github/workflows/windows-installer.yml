@@ -89,5 +89,5 @@ jobs:
         run: |
           $version = (Get-Content installer/release.txt -Raw).Trim()
           $assets = @(Get-ChildItem bin/Setup -File | ForEach-Object FullName)
-          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "DeskLink $version" --notes "Run DeskLink-Setup-x64.exe on Windows 11 x64. Internet access required for new or changed components. The installer verifies and reuses existing components. DeskLink checks for updates and asks before installing. Installer is unsigned. Component archives are for Setup only."
+          gh release create "v$version" @assets --target $env:GITHUB_SHA --title "DeskLink $version" --notes "[Download DeskLink for Windows 11 x64](https://github.com/Bin2hellnbak/DeskLink/releases/download/v$version/DeskLink-Setup-x64.exe). Run the installer while online and follow the setup guide in DeskLink. Setup retrieves the components automatically. The installer is unsigned. [Installation help](https://github.com/Bin2hellnbak/DeskLink#install-on-windows)"
           if ($LASTEXITCODE) { throw 'Release failed' }

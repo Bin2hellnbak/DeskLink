@@ -111,7 +111,17 @@ try {
     Check((int)(await client.GetAsync("entities")).StatusCode==401);
     Check(await ShutdownRequest("""{"value":true}""","switches/demo_switch")==401);
     Check(await ShutdownRequest(confirmShutdown,customPath)==401);
+    Check(!api.Connected);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
+    if(args.Contains("--check-pairing")){
+        await client.GetStringAsync("state");
+        Check(SpinWait.SpinUntil(()=>api.Connected,1000));
+        api.Revoke();
+        Check(!api.Connected && (int)(await client.GetAsync("state")).StatusCode==401);
+        Check(!api.Connected);
+        Console.WriteLine("Authenticated pairing, connection status and revocation passed");
+        return;
+    }
     if(args.Contains("--check-simple-sync")) {
         // Opt-in test against a running local app. Use temporary HTTPS credentials
         // and a no-op colour command so no real HA or pairing secrets are needed.

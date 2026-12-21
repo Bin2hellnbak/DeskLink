@@ -115,9 +115,17 @@ sealed class Bridge
     volatile string token="";
     string fingerprint="";
     public string PairingKey=>token.Length==0 ? "" : fingerprint+"."+token;
+    long lastStateRead = -1;
+    public bool Connected {
+        get {
+            long seen=Interlocked.Read(ref lastStateRead);
+            return seen>=0 && Environment.TickCount64-seen<60000;
+        }
+    }
     public void Revoke()
     {
         token=Token(true);
+        Interlocked.Exchange(ref lastStateRead,-1);
         Countdown.Cancel();
     }
     volatile Sharing sharing;
@@ -415,6 +423,8 @@ sealed class Bridge
             if(req.Method=="GET" && req.Path=="/v1/state")
             {
                 await (await State(req.Query["rgb"]=="pending")).ExecuteAsync(ctx);
+                if(credential==token && !ctx.RequestAborted.IsCancellationRequested)
+                    Interlocked.Exchange(ref lastStateRead,Environment.TickCount64);
             }
             else if(req.Method=="GET" && req.Path=="/v1/entities")
                 await Results.Bytes(catalog.Json,"application/json").ExecuteAsync(ctx);

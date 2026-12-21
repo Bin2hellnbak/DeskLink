@@ -4,9 +4,15 @@ A WinUI 3 tray app and one local Home Assistant integration. No broker, cloud ac
 
 ## Install on Windows
 
-Download **DeskLink-Setup-x64.exe** from [GitHub Releases](https://github.com/Bin2hellnbak/DeskLink/releases/latest). Run it on Windows 11 x64, then open **DeskLink** from Start. The installer is unsigned. Compare its SHA-256 with the release checksum before running it.
+**[Download DeskLink for Windows 11 x64](https://github.com/Bin2hellnbak/DeskLink/releases/latest/download/DeskLink-Setup-x64.exe)**
 
-Setup downloads .NET, the Windows App SDK and optional CPU helper installer files as needed. Keep an internet connection during installation. It installs for your Windows account in `%LOCALAPPDATA%\Programs\DeskLink`, adds a Start menu shortcut and offers an optional desktop shortcut. Fresh installations start silently at sign-in. Existing pairing and startup preferences are preserved. Exit any older portable copy before installing.
+1. Run **DeskLink-Setup-x64.exe** while online and leave **Open DeskLink** selected. Setup downloads the required components automatically. The installer is unsigned, so Windows may show a warning. Check the [release checksum](https://github.com/Bin2hellnbak/DeskLink/releases/latest/download/DeskLink-Setup-x64.exe.sha256) before running it.
+2. In DeskLink, click **Open HACS**, download the integration and restart Home Assistant. If you already installed the integration, skip this step. [Manual installation](#connect) is also available.
+3. Click **Copy pairing key**, then **Devices & services**. Choose the discovered PC with the matching ID and paste the key. DeskLink shows **Connected to Home Assistant** after a successful authenticated state read. If Windows asks for network access, allow only your trusted private network.
+
+Closing the window keeps DeskLink in the tray. Open it again from Start or the tray icon. You can reopen **Setup guide** at any time.
+
+Setup includes .NET and the Windows App SDK. Optional CPU temperature monitoring and RGB control have separate requirements. DeskLink installs for your Windows account in `%LOCALAPPDATA%\Programs\DeskLink`, adds a Start menu shortcut and offers an optional desktop shortcut. Fresh installations start silently at sign-in. Existing pairing and startup preferences are preserved. Exit any older portable copy before installing.
 
 DeskLink checks GitHub for stable Windows releases 30 seconds after starting and every 24 hours. Open DeskLink to see the result, disable automatic checks or check manually. Choose **Install update** and confirm to download and restart in the tray. No installation runs without confirmation. The installer checks every dependency against its expected SHA-256 and downloads only missing or changed component packs. The app and setup engine ship together in each release. Home Assistant and SimpleSyncRGB update separately.
 
