@@ -12,7 +12,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 TURN_ON_EVENT = "desklink_turn_on_requested"
-PLATFORMS = ["sensor", "light", "media_player", "select", "button", "switch"]
+PLATFORMS = ["sensor", "light", "media_player", "select", "button", "switch", "number"]
 
 
 class Offline(HomeAssistantError):
@@ -174,6 +174,8 @@ class Coordinator(DataUpdateCoordinator):
                 flags = switches
                 if domain == "button" and factory == discover:
                     flags = self.exposure.get("actions", {})
+                if domain == "number" and key not in flags:
+                    continue
                 enabled = flags.get(key, group is None and domain != "button") is True
                 if not enabled and not self.online:
                     continue

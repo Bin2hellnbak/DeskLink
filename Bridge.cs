@@ -17,7 +17,7 @@ namespace DeskLink;
 
 // Legacy installations already allowed shutdown and output switching via Media.
 sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bool Cpu=true,
-    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false,string[]? Sensors=null)
+    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false,string[]? Sensors=null,bool RgbFade=true)
 {
     public bool HasSensor(string key)=>Sensors?.Contains(key)==true;
     public Sharing WithSensor(string key,bool on)
@@ -248,7 +248,12 @@ sealed class Bridge
             var (sources,source)=media.ReadOutputs(true);
             audioOutput=new {sources,source};
         }
+        int? fade=share.Rgb && share.RgbFade ? rgb?.FadeMs : null;
+        // An unavailable process is temporary. Only explicit opt-outs remove the entity.
+        var numbers=new Dictionary<string,bool>();
+        if(!share.Rgb || !share.RgbFade || rgb!=null) numbers["fade_time"]=fade.HasValue;
         var exposure=new {
+            numbers,
             media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
             light=share.Rgb && (rgb?.Any ?? SimpleSyncClient.Installed),
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
@@ -258,7 +263,7 @@ sealed class Bridge
             custom=Custom.Buttons
         };
         return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=catalog.States(share),sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
-            icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
+            fade_time=fade,icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
             light=rgb?.Light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
             cpu=share.Cpu?Metrics.Cpu():null,memory=share.Memory?Metrics.Memory():null,
@@ -363,16 +368,17 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
-           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light"))
+           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade"))
         {
             if(!sharing.Rgb) {ctx.Response.StatusCode=404;return;}
             var target=ctx.Request.Path.Value![4..].ToLowerInvariant();
+            if(target=="fade" && !sharing.RgbFade) {ctx.Response.StatusCode=404;return;}
             try {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
-                bool Authorized()=>sharing.Rgb && credential==token && !ctx.RequestAborted.IsCancellationRequested;
+                bool Authorized()=>sharing.Rgb && (target!="fade" || sharing.RgbFade) && credential==token && !ctx.RequestAborted.IsCancellationRequested;
                 var response=await Sync.Request(target,body,!ctx.Request.Headers.ContainsKey("X-DeskLink-Aura"),Authorized,ctx.RequestAborted);
                 ctx.Response.StatusCode=response.Status;
             }

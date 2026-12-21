@@ -325,6 +325,11 @@ public partial class App : Application
             SimpleSyncClient.Running?"SimpleSyncRGB · Connected":"SimpleSyncRGB · Not running"));
         Option(rgb,"Control SimpleSyncRGB","Share PC RGB with Home Assistant. Colours and devices are managed in SimpleSyncRGB.",
             ()=>bridge.Shared.Rgb,value=>bridge.Share(s=>s with {Rgb=value}));
+        var fadeControl=new StackPanel();
+        Option(fadeControl,"Fade time","Let Home Assistant change the duration of lighting transitions.",
+            ()=>bridge.Shared.RgbFade,value=>bridge.Share(s=>s with {RgbFade=value}));
+        sections.Add(()=>fadeControl.Visibility=bridge.Shared.Rgb?Visibility.Visible:Visibility.Collapsed);
+        rgb.Children.Add(fadeControl);
         var openRgb=new Button {Content="Open SimpleSyncRGB"};
         sections.Add(()=>openRgb.Content=SimpleSyncClient.Installed?"Open SimpleSyncRGB":"Get SimpleSyncRGB");
         openRgb.Click+=async (_,_)=>{

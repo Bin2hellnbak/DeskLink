@@ -49,7 +49,7 @@ api.Sync.Stub=(target,payload)=>{
     if(target is "state" or "ready") {
         JsonElement? vendor=JsonSerializer.SerializeToElement(new {controlled=false});
         return new(200,new(enabledVendor=="icue"?vendor:null,enabledVendor=="chroma"?vendor:null,
-            enabledVendor=="aura"?vendor:null,dynamicShared?JsonSerializer.SerializeToElement(new {level=rgbLevel}):null,dynamicShared));
+            enabledVendor=="aura"?vendor:null,dynamicShared?JsonSerializer.SerializeToElement(new {level=rgbLevel}):null,dynamicShared,750));
     }
     if(target=="light" && dynamicShared) {
         rgbLevel=JsonDocument.Parse(payload).RootElement.GetProperty("brightness").GetInt32();
@@ -88,6 +88,7 @@ try {
         return (int)response.StatusCode;
     }
     Check(await DisplayRequest("""{"value":"Not saved"}""")==401);
+    Check(await ShutdownRequest("""{"milliseconds":100}""","fade")==401);
     Check(await ShutdownRequest(confirmShutdown)==401);
     Check(await ShutdownRequest(confirmShutdown,"commands/shutdown")==401);
     Check(api.ShutdownRequests==0);
@@ -110,6 +111,20 @@ try {
             if(value.ValueKind==JsonValueKind.Null || !value.GetProperty("controlled").GetBoolean()) continue;
             var power=value.GetProperty("enabled").GetBoolean()?"ON":"OFF";
             Check(await ShutdownRequest(JsonSerializer.Serialize(new {state=power}),key)==204);
+        }
+        if(actual.GetProperty("fade_time").ValueKind==JsonValueKind.Number) {
+            int original=actual.GetProperty("fade_time").GetInt32();
+            try {
+                foreach(int ms in new[]{0,1250,5000}) {
+                    Check(await ShutdownRequest(JsonSerializer.Serialize(new {milliseconds=ms}),"fade")==204);
+                    using var updated=JsonDocument.Parse(await client.GetStringAsync("state"));
+                    Check(updated.RootElement.GetProperty("fade_time").GetInt32()==ms);
+                }
+                Check(await ShutdownRequest("""{"milliseconds":5001}""","fade")==400);
+            } finally {
+                Check(await ShutdownRequest(JsonSerializer.Serialize(new {milliseconds=original}),"fade")==204);
+            }
+            Console.WriteLine($"Live HTTPS fade values passed, restored {original} ms");
         }
         await api.Share(s=>s with {Rgb=false});
         using var disabled=JsonDocument.Parse(await client.GetStringAsync("state"));
@@ -229,6 +244,16 @@ try {
     using var doc=JsonDocument.Parse(await client.GetStringAsync("state"));
     var state=doc.RootElement;
     Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
+    Check(state.GetProperty("fade_time").GetInt32()==750);
+    Check(state.GetProperty("exposure").GetProperty("numbers").GetProperty("fade_time").GetBoolean());
+    await api.Share(s=>s with {RgbFade=false});
+    using(var localOnly=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+        Check(localOnly.RootElement.GetProperty("fade_time").ValueKind==JsonValueKind.Null);
+        Check(!localOnly.RootElement.GetProperty("exposure").GetProperty("numbers").GetProperty("fade_time").GetBoolean());
+        Check(localOnly.RootElement.GetProperty("exposure").GetProperty("light").GetBoolean());
+    }
+    Check(await ShutdownRequest("""{"milliseconds":100}""","fade")==404);
+    await api.Share(s=>s with {RgbFade=true});
     dynamicShared=false;
     using(var hidden=JsonDocument.Parse(await client.GetStringAsync("state")))
         Check(hidden.RootElement.GetProperty("light").ValueKind==JsonValueKind.Null);
@@ -278,6 +303,7 @@ try {
     int beforeDisabled=forwarded;
     Check(await ShutdownRequest("""{"state":"ON"}""","light")==404);
     Check(await ShutdownRequest("""{"state":"ON"}""","aura")==404);
+    Check(await ShutdownRequest("""{"milliseconds":750}""","fade")==404);
     Check(forwarded==beforeDisabled);
     Media.Enabled=true;
     Check(await ShutdownRequest(confirmShutdown)==404);

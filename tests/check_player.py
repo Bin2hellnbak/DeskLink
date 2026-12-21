@@ -420,3 +420,39 @@ if fixture := os.getenv("DESKLINK_DISCOVERY_FIXTURE"):
 print("App-only sensor, switch and button discovery, caching, invalid metadata, offline and downgrade passed")
 print("Independent power buttons, revocation and entity changes passed")
 print("Primary entity, session selection, audio, announcements and live updates passed")
+
+source = (folder / "number.py").read_text(encoding="utf-8-sig")
+numbers = dict(DeskEntity=ButtonBase, NumberEntity=object, NumberMode=SimpleNamespace(SLIDER="slider"), HomeAssistantError=RuntimeError)
+exec(source[source.index("async def async_setup_entry"):], numbers)
+fade_controls = []
+coord.exposure = {}
+coord.online = True
+asyncio.run(numbers["async_setup_entry"](None, entry, fade_controls.extend))
+assert not fade_controls
+coord.exposure = {"numbers":{"fade_time":True}}
+update_number = listeners[-1]
+update_number()
+update_number()
+assert len(fade_controls)==1
+fade = fade_controls[0]
+fade.send = AsyncMock()
+for seconds in [0, 0.05, 0.75, 1.25, 5]:
+    coord.data = {"fade_time":round(seconds*1000)}
+    assert fade.native_value == seconds
+    asyncio.run(fade.async_set_native_value(seconds))
+    fade.send.assert_awaited_with("fade", {"milliseconds":round(seconds*1000)})
+for invalid in [-1, 0.012, 5.1, float("nan")]:
+    try:
+        asyncio.run(fade.async_set_native_value(invalid))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Invalid fade time accepted")
+coord.data = {}
+assert fade.native_value is None
+coord.exposure = {"numbers":{}}
+update_number()
+coord.exposure = {"numbers":{"fade_time":True}}
+update_number()
+assert len(fade_controls)==1
+print("Fade time number discovery, bounds, seconds and reconnect passed")
