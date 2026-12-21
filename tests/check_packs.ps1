@@ -1,9 +1,9 @@
 # Exercise the actual Inno extraction and reuse checks without touching the installed app.
-param([string]$Compiler,[string]$Payload,[string]$Assets)
+param([string]$Compiler,[string]$Payload,[string]$Assets,[Parameter(Mandatory)][string]$Scratch)
 $ErrorActionPreference="Stop"
 $Payload=(Resolve-Path $Payload).Path
 $Assets=(Resolve-Path $Assets).Path
-$test=New-Item -Type Directory (Join-Path $PWD ("bin\packtest-"+[guid]::NewGuid().ToString("N")))
+$test=New-Item -Type Directory (Join-Path $Scratch 'packtest')
 $source=Get-Content installer/DeskLink.iss -Raw
 $source=$source.Replace('AppId={{5DBD4299-D34D-43C3-AC54-CBD498C973AF}',"AppId=Test$($test.Name)"+[Environment]::NewLine+"Uninstallable=no")
 $source=$source.Replace('..\DeskLink.ico',"$PWD\DeskLink.ico").Replace('{localappdata}\Programs\DeskLink',"$test\app")
@@ -17,7 +17,7 @@ $source|Set-Content "$test\test.iss"
 & $Compiler /Qp "/O$test" "/DPacks=$Payload-packs" "/DAppVersion=2.25.0" "/DPayload=$Payload" "$test\test.iss"
 if($LASTEXITCODE){throw 'Fixture compile failed'}
 function Invoke-PackInstall($Name){
-    $p=Start-Process "$test\DeskLink-Setup-x64.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$test\$Name.log" -WindowStyle Hidden -Wait -PassThru
+    $p=Start-Process "$test\DeskLink-Setup-x64.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$test\$Name.log`"" -WindowStyle Hidden -Wait -PassThru
     if($p.ExitCode){throw "Test exit $($p.ExitCode), see $test\$Name.log"}
 }
 foreach($key in 'runtime','winui','cpu'){Copy-Item "$Assets\DeskLink-$key.zip" "$test\DeskLink-$key.zip"}

@@ -8,6 +8,7 @@ if(args.Contains("--check-updates")){
     Console.WriteLine($"Verified release metadata for {live?.Version} ({live?.Size} bytes)");
     return;
 }
+using var workspace=TestWorkspace.Instance;
 await UpdateTests.Run();
 if(args.Contains("--update-tests")) return;
 
@@ -524,7 +525,7 @@ Check(Field("RunLevel")!="HighestAvailable" && Field("Priority")=="5");
 Check(Field("ExecutionTimeLimit")=="PT0S");
 Console.WriteLine("Silent logon task XML and least privilege checks passed");
 
-string cmdFolder=Path.Combine(Path.GetTempPath(),"DeskLinkCustom-"+Guid.NewGuid().ToString("N"));
+string cmdFolder=workspace.Folder("Custom");
 try {
     var commands=new CustomCommands(cmdFolder,()=>{});
     commands.Save(null,"Test button","exit /b 23",true);

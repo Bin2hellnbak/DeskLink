@@ -89,7 +89,7 @@ sealed class Bridge
     const int Port=48526;
 #endif
     #if TESTING
-    static readonly string Folder=Path.Combine(Path.GetTempPath(),"DeskLinkCheck"+Guid.NewGuid().ToString("N"));
+    static readonly string Folder=TestWorkspace.Instance.Folder("Check");
 #else
     static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskLink");
 #endif

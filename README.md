@@ -155,3 +155,11 @@ Only local IPv4 and loopback requests are accepted. The API permits GET /v1/stat
 The release workflow builds the small online installer with PowerShell 7 and reuses archives listed in the previous release’s `DeskLink-packs.json`. Keep referenced release assets available for fresh installs and repairs. Only changed packs are uploaded. A normal local build without `-Online` still creates a standalone offline installer.
 
 Tests use port 48527. They use temporary credentials and simulated lighting settings. The Python checks use stand-ins for Home Assistant.
+
+### Publishing Windows updates
+
+Set the same new three-part version in `DeskLink.csproj` and `installer/release.txt`. Push the tested change to `main` with both files in the same commit. GitHub Actions builds the installer, verifies the component references and publishes the release automatically. A source-only push without a release file change leaves installed clients on their current version.
+
+Check that the latest `DeskLink-update.json` lists the new version and the installer’s SHA-256. The installed app reads that file when you click **Check for updates**. Keep previous releases containing referenced packs. An app-only release still includes the installer, small metadata files and the Home Assistant archive.
+
+For a local fresh install, reuse and repair test, run `./installer/build.ps1 -Online -TestPacks -Output bin/PackCheck` from PowerShell 7 with Inno Setup on PATH. Choose an empty output directory. The test installs into an isolated staging folder and removes it afterwards. The installer and release artifacts remain in the output directory.

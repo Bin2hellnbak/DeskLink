@@ -9,7 +9,7 @@ static class ShutdownChecks
 
     public static async Task Run()
     {
-        string folder=Path.Combine(Path.GetTempPath(),"DeskLinkCountdown"+Guid.NewGuid().ToString("N"));
+        string folder=TestWorkspace.Instance.Folder("Countdown");
         int requests=0,shown=0,removed=0;
         bool available=true,permission=true;
         string token="";

@@ -40,7 +40,7 @@ static class DisplayChecks
 
     public static async Task Run()
     {
-        var folder=Path.Combine(Path.GetTempPath(),"DeskLinkProfiles"+Guid.NewGuid().ToString("N"));
+        var folder=TestWorkspace.Instance.Folder("Profiles");
         var main=new ScreenMode("main",0,1920,1080,0,0,1,1,60,1,1,150,false);
         var other=main with {Monitor="second",Source=1,X=1920,ScalePercent=100,Hdr=true};
         var desk=new Layout([main,other]);
