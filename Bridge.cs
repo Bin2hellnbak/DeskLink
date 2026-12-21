@@ -37,7 +37,7 @@ sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bo
         string path=Path.Combine(folder,"sharing.json");
         try {
             if(File.Exists(path)) return JsonSerializer.Deserialize<Sharing>(File.ReadAllText(path)) ?? throw new JsonException();
-            var initial=new Sharing(Shutdown:legacy,Output:legacy);
+            var initial=new Sharing(Shutdown:legacy,Output:legacy,Rgb:legacy || SimpleSyncClient.Installed);
             initial.Save(folder);
             return initial;
         } catch {return new Sharing(Cpu:false,Memory:false,Uptime:false,Display:false,Rgb:false);}
@@ -78,51 +78,6 @@ static class WindowsSession
             if(info.Level!=1 || info.SessionId!=Id) return null;
             return info.Flags switch {0=>true,1=>false,_=>null};
         } finally {WTSFreeMemory(data);}
-    }
-}
-
-// Serialize overlapping session and power notifications. Recheck the desired
-// state after slow device work so an intervening lock wins over a resume.
-sealed class SessionLighting(Func<bool?> readLock,params VendorLight[] lamps)
-{
-    readonly object gate=new();
-    bool locked,asleep,locking;
-    Task pending=Task.CompletedTask;
-    public Task Current {get {lock(gate) return pending;}}
-
-    public Task Change(bool? session=null,bool? sleep=null,bool? request=null)
-    {
-        lock(gate) {
-            bool wasDark=locked || asleep || locking;
-            bool resume=asleep && sleep==false;
-            bool suspend=!asleep && sleep==true;
-            locked=session??locked;
-            asleep=sleep??asleep;
-            locking=request??locking;
-            bool dark=locked || asleep || locking;
-            if(!resume && !suspend && wasDark==dark) return pending;
-            var previous=pending;
-            return pending=Task.Run(async ()=>{
-                try {await previous;} catch {}
-                if(resume) {
-                    await Task.Delay(650);
-                    lock(gate) {
-                        if(asleep) return;
-                        // The automatic resume can precede the lock notification.
-                        if(readLock()==true) locked=true;
-                    }
-                    try {
-                        await Task.WhenAll(lamps.Select(lamp=>lamp.PrepareWake())).WaitAsync(TimeSpan.FromSeconds(4));
-                    } catch { /* Recover slow devices independently. */ }
-                }
-                bool sleeping,black;
-                lock(gate) {
-                    sleeping=asleep;
-                    black=sleeping || locked || locking;
-                }
-                await Task.WhenAll(lamps.Select(lamp=>black ? lamp.Suspend(!sleeping) : lamp.Wake()));
-            });
-        }
     }
 }
 
@@ -179,6 +134,7 @@ sealed class Bridge
                next.HasSensor("upload_rate")!=sharing.HasSensor("upload_rate")) sensors.ResetNetwork();
             if(!next.HasSensor("gpu_temperature") && !next.HasSensor("gpu_usage")) sensors.Hardware.Close();
             sharing=next;
+            Sync.Sharing(next.Rgb);
             Countdown.CancelRevoked();
             if(!next.Output) media.ReadOutputs(false);
             media.Signal();
@@ -195,41 +151,9 @@ sealed class Bridge
 #endif
     readonly SemaphoreSlim gate=new(1);
     readonly Media media=new();
-    static readonly string WindowsOptOut=Path.Combine(Folder,"dynamic.disabled");
-    public bool DynamicEnabled {get;private set;}=!File.Exists(WindowsOptOut);
-    public async Task EnableDynamic(bool value)
-    {
-        await gate.WaitAsync();
-        try {
-            if(value) File.Delete(WindowsOptOut);
-            else {
-                Directory.CreateDirectory(Folder);
-                File.WriteAllText(WindowsOptOut,"1");
-            }
-            DynamicEnabled=value;
-            media.Signal();
-        }
-        finally {gate.Release();}
-    }
-    readonly SessionLighting lighting;
-    readonly Chroma chroma=new();
-    public void DevicesChanged()
-    {
-        chroma.Invalidate();
-        Profiles.Changed();
-    }
 
-    public async Task SetVendor(VendorLight light,bool value)
-    {
-        await light.Enable(value);
-        foreach(var other in new[]{Corsair,Aura})
-            if(other!=light && other.Enabled) await other.SelectDevice();
-    }
-
-    public VendorLight Corsair {get;}
-    public VendorLight Razer {get;}
-    public VendorLight Aura {get;}
-    readonly TaskCompletionSource rgbReady=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal readonly SimpleSyncClient Sync=new();
+    public void DevicesChanged()=>Profiles.Changed();
     public DisplayProfiles Profiles {get;}
     public CustomCommands Custom {get;}
     public Bridge()
@@ -255,27 +179,11 @@ sealed class Bridge
 #endif
         Profiles=new(Folder,media.Signal);
         Custom=new(Folder,media.Signal);
-        var icue=new Icue();
-        Corsair=new(Path.Combine(Folder,"icue.enabled"),icue,media.Signal,rgbReady.Task);
-        Razer=new(Path.Combine(Folder,"chroma.enabled"),chroma,media.Signal,rgbReady.Task);
-        Aura=new(Path.Combine(Folder,"aura.enabled"),new AuraDriver(()=>Corsair.State?.Controlled==true && !icue.ReadyForAura),media.Signal,rgbReady.Task);
-        icue.Devices.Conflict=d=>Aura.Enabled && d.Kind is (512 or 1024) ? "Managed by Aura" :
-            RgbDevices.Reserved(d,false,Razer.Enabled);
-        Aura.Devices!.Conflict=d=>RgbDevices.Reserved(d,Corsair.Enabled,Razer.Enabled);
-        lighting=new(WindowsSession.Locked,Corsair,Razer,Aura);
     }
 
     public void SessionChanged(bool locked)
     {
-        _=lighting.Change(session:locked);
         if(sharing.HasSensor("session_state")) media.Signal();
-    }
-
-    public void PowerChanged(bool suspend)
-    {
-        var transition=lighting.Change(sleep:suspend);
-        // Windows gives the suspend broadcast a short deadline.
-        if(suspend) try {transition.Wait(1150);} catch {}
     }
 
     volatile bool lockRequested;
@@ -286,7 +194,7 @@ sealed class Bridge
         bool sent=false;
         try {
             // Never let an unresponsive lighting service prevent a lock.
-            try {await lighting.Change(request:true).WaitAsync(TimeSpan.FromMilliseconds(620));} catch {}
+            if(sharing.Rgb) await Sync.Request("prepareLock",allowed:()=>sharing.Rgb && allowed());
             if(!allowed()) return 403;
             if(!LockWorkStation()) return 409;
             sent=true;
@@ -295,21 +203,14 @@ sealed class Bridge
             if(sent) _=FinishLock();
             else {
                 lockRequested=false;
-                _=lighting.Change(request:false);
             }
         }
     }
 
     async Task FinishLock()
     {
-        // LockWorkStation is asynchronous. Allow the notification to arrive,
-        // and recover if Windows accepted the call but never locked.
+        // LockWorkStation is asynchronous. Allow the notification to arrive.
         await Task.Delay(1200);
-#if TESTING
-        _=lighting.Change(request:false);
-#else
-        _=lighting.Change(session:WindowsSession.Locked(),request:false);
-#endif
         lockRequested=false;
     }
 
@@ -328,13 +229,16 @@ sealed class Bridge
             a.PrefixLength).Contains(ip));
     }
 
-    async Task<IResult> State()
+
+    async Task<IResult> State(bool pending)
     {
         long revision=media.Revision;
         var share=sharing;
         bool playerEnabled=Media.Enabled;
-        Light? light=null;
-        try { if(share.Rgb && DynamicEnabled) light=Lighting.Read(); } catch { }
+        var rgb=share.Rgb ? (await Sync.Request(pending?"state":"ready")).State : null;
+        // Don't let a boot race consume HA's queued colour before its targets exist.
+        if(pending && share.Rgb && rgb==null && (SimpleSyncClient.Installed || SimpleSyncClient.Running))
+            return Results.StatusCode(503);
         JsonElement? player=null;
         object? audioOutput=null;
         if(playerEnabled) {
@@ -346,7 +250,7 @@ sealed class Bridge
         }
         var exposure=new {
             media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
-            light=share.Rgb && (DynamicEnabled || Corsair.Enabled || Razer.Enabled || Aura.Enabled),
+            light=share.Rgb && (rgb?.Any ?? SimpleSyncClient.Installed),
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
             shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep,@lock=share.Lock,
             sensors=PcSensors.List.ToDictionary(s=>s.Key,s=>share.HasSensor(s.Key)),
@@ -354,9 +258,9 @@ sealed class Bridge
             custom=Custom.Buttons
         };
         return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=catalog.States(share),sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
-            icue=share.Rgb?Corsair.State:null,chroma=share.Rgb?Razer.State:null,aura=share.Rgb?Aura.State:null,
+            icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
-            light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
+            light=rgb?.Light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
             cpu=share.Cpu?Metrics.Cpu():null,memory=share.Memory?Metrics.Memory():null,
             uptime=share.Uptime?(long?)(Environment.TickCount64/1000):null});
     }
@@ -459,24 +363,18 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
-           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura"))
+           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light"))
         {
             if(!sharing.Rgb) {ctx.Response.StatusCode=404;return;}
-            var light=ctx.Request.Path=="/v1/icue" ? Corsair : ctx.Request.Path=="/v1/aura" ? Aura : Razer;
+            var target=ctx.Request.Path.Value![4..].ToLowerInvariant();
             try {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
                 bool Authorized()=>sharing.Rgb && credential==token && !ctx.RequestAborted.IsCancellationRequested;
-                int result=await light.Command(body,Authorized);
-                // Older PC RGB clients only send the Corsair and Chroma requests.
-                // Follow one source, and keep any direct Aura request idempotent.
-                if(result is 204 or 409 && Aura.Enabled && (light==Corsair || light==Razer && !Corsair.Enabled)
-                    && !ctx.Request.Headers.ContainsKey("X-DeskLink-Aura") && light.State!=Aura.State) {
-                    try {await Aura.Command(body,Authorized);} catch(IOException) {result=409;}
-                }
-                ctx.Response.StatusCode=result;
+                var response=await Sync.Request(target,body,!ctx.Request.Headers.ContainsKey("X-DeskLink-Aura"),Authorized,ctx.RequestAborted);
+                ctx.Response.StatusCode=response.Status;
             }
             catch {ctx.Response.StatusCode=400;}
             return;
@@ -501,10 +399,7 @@ sealed class Bridge
             var req=ctx.Request;
             if(req.Method=="GET" && req.Path=="/v1/state")
             {
-                // A paired client with offline edits first reads enabled targets,
-                // then posts the new colours before releasing saved overrides.
-                if(req.Query["rgb"]!="pending") rgbReady.TrySetResult();
-                await (await State()).ExecuteAsync(ctx);
+                await (await State(req.Query["rgb"]=="pending")).ExecuteAsync(ctx);
             }
             else if(req.Method=="GET" && req.Path=="/v1/entities")
                 await Results.Bytes(catalog.Json,"application/json").ExecuteAsync(ctx);
@@ -520,14 +415,6 @@ sealed class Bridge
                 limit.Token.ThrowIfCancellationRequested();
                 ctx.Response.StatusCode=credential!=token ? 403 : catalog.Invoke(sharing,toggle,path[1..],payload.RootElement);
                 if(ctx.Response.StatusCode==204) media.Signal();
-            }
-            else if(req.Method=="POST" && req.Path=="/v1/light" && sharing.Rgb && DynamicEnabled && req.HasJsonContentType())
-            {
-                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-                deadline.CancelAfter(3000);
-                using var reader=new StreamReader(req.Body);
-                Lighting.Apply(await reader.ReadToEndAsync(deadline.Token));
-                ctx.Response.StatusCode=204;
             }
             else if(req.Method=="GET" && Media.Enabled && req.Path=="/v1/media/artwork")
             {
@@ -589,11 +476,12 @@ sealed class Bridge
 
     public async Task Run(Action<string> report,CancellationToken stop)
     {
+        Sync.Sharing(sharing.Rgb);
+        using var release=stop.Register(()=>Sync.Sharing(false));
+        _=SimpleSyncClient.Watch(()=>{if(sharing.Rgb)media.Signal();},stop);
         while(!stop.IsCancellationRequested)
         try
         {
-            await lighting.Current;
-            await Task.WhenAll(Corsair.Resume(),Razer.Resume(),Aura.Resume());
             using var cert=X509CertificateLoader.LoadPkcs12(Secret("identity.bin",Generate),null,X509KeyStorageFlags.UserKeySet);
             fingerprint=cert.GetCertHashString(HashAlgorithmName.SHA256);
             token=Token();
@@ -637,7 +525,7 @@ sealed class Bridge
                     } finally {dns.Unadvertise(profile);}
                 }
             }
-            finally {await app.StopAsync();sensors.Hardware.Close();await Task.WhenAll(Corsair.Close(),Razer.Close(),Aura.Close());media.Dispose();}
+            finally {await app.StopAsync();sensors.Hardware.Close();media.Dispose();}
         }
         catch when(stop.IsCancellationRequested) {return;}
         catch(Exception ex)

@@ -17,19 +17,12 @@ public partial class App : Application
     CancellationTokenSource? cancel;
     Task running = Task.CompletedTask;
     TextBlock status = new(){ TextWrapping=TextWrapping.Wrap, MaxLines=3 };
-    TextBlock summary = null!;
-    Border swatch = null!;
     readonly DispatcherTimer timer = new(){Interval=TimeSpan.FromSeconds(2)};
 
     public App() => InitializeComponent();
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        if(Environment.GetCommandLineArgs() is [_, "--aura-worker"]) {
-            AuraDriver.RunWorker();
-            Exit();
-            return;
-        }
         if (ProfileCommand.Handle(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (DisplayGuard.Handle(Environment.GetCommandLineArgs())) { Exit(); return; }
         if (SignIn.HandleHelper(Environment.GetCommandLineArgs())) { Exit(); return; }
@@ -37,7 +30,7 @@ public partial class App : Application
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
-        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.DevicesChanged,bridge.PowerChanged,bridge.SessionChanged);
+        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.DevicesChanged,_=>{},bridge.SessionChanged);
         bridge.Notice.Register(bridge.Countdown);
         cancel=new();
         var queue=window.DispatcherQueue;
@@ -107,22 +100,11 @@ public partial class App : Application
 
     void Hide() { timer.Stop(); window.AppWindow.Hide(); }
 
-    readonly List<(VendorLight light,TextBlock label)> rgbRows=new();
     void Refresh()
     {
         refreshProfiles?.Invoke();
         refreshShutdown?.Invoke();
         foreach(var update in sections) update();
-        foreach(var row in rgbRows) row.label.Text=row.light.Status;
-        try
-        {
-            swatch.Visibility=bridge.DynamicEnabled ? Visibility.Visible : Visibility.Collapsed;
-            if(!bridge.DynamicEnabled) {summary.Text="Off · Leave Windows settings unchanged";return;}
-            var s=Lighting.Read();
-            summary.Text=$"{(s.Enabled?"On":"Off")}  ·  {s.Level}%  ·  {(s.Accent?"Accent":$"#{s.R:X2}{s.G:X2}{s.B:X2}")}";
-            swatch.Background=new SolidColorBrush(Color.FromArgb(255,(byte)s.R,(byte)s.G,(byte)s.B));
-        }
-        catch { summary.Text="Settings unavailable"; }
     }
 
     Action? refreshShutdown;
@@ -179,11 +161,8 @@ public partial class App : Application
 
     UIElement Panel()
     {
-        rgbRows.Clear();
         sections.Clear();
         status=Hint(status.Text);
-        summary=Hint("");
-        swatch=new Border {Width=24,Height=24,CornerRadius=new(12)};
         var stack=new StackPanel {Spacing=8,Margin=new Thickness(24,14,24,20)};
         stack.Children.Add(new TextBlock {Text="DeskLink",Style=(Style)Resources["TitleTextBlockStyle"],Margin=new Thickness(0,0,0,4)});
         var connect=new StackPanel {Spacing=10,Padding=new Thickness(18,14,18,16),CornerRadius=new(8),
@@ -262,103 +241,9 @@ public partial class App : Application
             value=>bridge.Share(s=>s with {Shutdown=value}));
         Option(commands,"Restart",null,()=>bridge.Shared.Restart,value=>bridge.Share(s=>s with {Restart=value}));
         Option(commands,"Sleep",null,()=>bridge.Shared.Sleep,value=>bridge.Share(s=>s with {Sleep=value}));
-        Option(commands,"Lock","Fades RGB and locks Windows without a countdown.",()=>bridge.Shared.Lock,
+        Option(commands,"Lock","Locks Windows without a countdown.",()=>bridge.Shared.Lock,
             value=>bridge.Share(s=>s with {Lock=value}));
-        var lighting=new StackPanel {Spacing=5};
-        var row=new StackPanel {Orientation=Orientation.Horizontal,Spacing=12,VerticalAlignment=VerticalAlignment.Center};
-        swatch.VerticalAlignment=VerticalAlignment.Center;
-        row.Children.Add(swatch);
-        var windowsLabels=new StackPanel();
-        var link=new HyperlinkButton {Content="Windows Dynamic Lighting",FontSize=15,Padding=new Thickness(0)};
-        link.Click+=async (_,_)=>await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:personalization-lighting"));
-        windowsLabels.Children.Add(link);
-        windowsLabels.Children.Add(summary);
-        row.Children.Add(windowsLabels);
-        var settings=new ToggleSwitch {IsOn=bridge.DynamicEnabled,HorizontalAlignment=HorizontalAlignment.Right};
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settings,"Windows Dynamic Lighting");
-        settings.Toggled+=async (_,_)=>{
-            if(settings.IsOn==bridge.DynamicEnabled) return;
-            settings.IsEnabled=false;
-            try {await bridge.EnableDynamic(settings.IsOn);Refresh();}
-            catch {settings.IsOn=bridge.DynamicEnabled;status.Text="Could not save lighting settings.";}
-            finally {settings.IsEnabled=true;}
-        };
-        var card=new Grid {Padding=new Thickness(12,6,12,6), CornerRadius=new(8),
-            Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"]};
-        card.ColumnDefinitions.Add(new()); card.ColumnDefinitions.Add(new(){Width=GridLength.Auto}); Grid.SetColumn(settings,1); card.Children.Add(row);
-        card.Children.Add(settings);
-        lighting.Children.Add(card);
-        void AddLighting(string name,VendorLight light)
-        {
-            var control=new ToggleSwitch {IsOn=light.Enabled,HorizontalAlignment=HorizontalAlignment.Right};
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control,name);
-            var item=new Grid {Padding=new Thickness(12,6,12,6),CornerRadius=new(8),Background=card.Background};
-            item.ColumnDefinitions.Add(new());
-            item.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-            var labels=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
-            labels.Children.Add(new TextBlock {Text=name,FontSize=15});
-            var hint=new TextBlock {Text=light.Status,FontSize=14,Opacity=.9,TextWrapping=TextWrapping.Wrap};
-            rgbRows.Add((light,hint));
-            labels.Children.Add(hint);
-            item.Children.Add(labels);
-            Grid.SetColumn(control,1);
-            item.Children.Add(control);
-            control.Toggled+=async (_,_)=>{
-                if(control.IsOn==light.Enabled) return;
-                control.IsEnabled=false;
-                try {
-                    bool value=control.IsOn;
-                    await Task.Run(()=>bridge.SetVendor(light,value));
-                    Refresh();
-                }
-                catch {control.IsOn=light.Enabled;status.Text="Could not save lighting settings.";}
-                finally {control.IsEnabled=true;}
-            };
-            lighting.Children.Add(item);
-            if(light.Devices is not { } devices) return;
-            var list=new StackPanel {Spacing=6};
-            var picker=new Expander {Content=list,HorizontalAlignment=HorizontalAlignment.Stretch,
-                HorizontalContentAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(12,0,0,4)};
-            string? signature=null;
-            void UpdateList()
-            {
-                picker.Visibility=light.Enabled?Visibility.Visible:Visibility.Collapsed;
-                if(!light.Enabled) return;
-                var items=devices.Items;
-                var next=light.State?.Controlled+"|"+string.Join("|",items.Select(d=>d.Key+devices.Enabled(d)+devices.Conflict(d)+d.Detail));
-                if(next==signature) return;
-                signature=next;
-                list.Children.Clear();
-                picker.Header=items.Length==0?"Devices":$"Devices · {items.Count(devices.Enabled)} of {items.Length} selected";
-                if(items.Length==0) {
-                    list.Children.Add(Hint(light==bridge.Aura
-                        ? "Set PC RGB to discover devices. Individual switches require DeskLink Aura 2.20 or later."
-                        : "Set PC RGB to connect and discover lighting devices."));
-                }
-                if(light.State?.Controlled==true) {
-                    var rescan=new Button {Content="Refresh devices"};
-                    rescan.Click+=async (_,_)=>{
-                        rescan.IsEnabled=false;
-                        try {await Task.Run(light.Rescan);}
-                        catch {status.Text="Could not refresh lighting devices.";}
-                        finally {rescan.IsEnabled=true;Refresh();}
-                    };
-                    list.Children.Add(rescan);
-                }
-                foreach(var d in items) {
-                    if(devices.Conflict(d) is string reason) list.Children.Add(Labels(d.Name,reason));
-                    else Option(list,d.Name,d.Detail,()=>devices.Enabled(d),
-                        on=>Task.Run(()=>light.SelectDevice(d,on)));
-                }
-            }
-            sections.Add(UpdateList);
-            UpdateList();
-            lighting.Children.Add(picker);
-        }
-        AddLighting("Corsair iCUE",bridge.Corsair);
-        AddLighting("Razer Chroma",bridge.Razer);
-        AddLighting("ASUS Aura",bridge.Aura);
-        var power=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=card.Background};
+        var power=new Grid {Padding=new Thickness(14,8,14,8),CornerRadius=new(8),Background=(Brush)Resources["CardBackgroundFillColorDefaultBrush"]};
         power.ColumnDefinitions.Add(new());
         power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         power.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -436,10 +321,19 @@ public partial class App : Application
         }
 
         var rgb=new StackPanel {Spacing=6};
-        stack.Children.Add(Section("RGB","\uE790",rgb,()=>!bridge.Shared.Rgb ? "Off" :
-            Active((bridge.DynamicEnabled,"Windows"),(bridge.Corsair.Enabled,"iCUE"),(bridge.Razer.Enabled,"Chroma"),(bridge.Aura.Enabled,"Aura"))));
-        Option(rgb,"PC RGB","Share one light for the enabled systems below.",()=>bridge.Shared.Rgb,value=>bridge.Share(s=>s with {Rgb=value}));
-        rgb.Children.Add(lighting);
+        stack.Children.Add(Section("RGB","\uE790",rgb,()=>!bridge.Shared.Rgb?"Off":
+            SimpleSyncClient.Running?"SimpleSyncRGB · Connected":"SimpleSyncRGB · Not running"));
+        Option(rgb,"Control SimpleSyncRGB","Share PC RGB with Home Assistant. Colours and devices are managed in SimpleSyncRGB.",
+            ()=>bridge.Shared.Rgb,value=>bridge.Share(s=>s with {Rgb=value}));
+        var openRgb=new Button {Content="Open SimpleSyncRGB"};
+        sections.Add(()=>openRgb.Content=SimpleSyncClient.Installed?"Open SimpleSyncRGB":"Get SimpleSyncRGB");
+        openRgb.Click+=async (_,_)=>{
+            try {
+                if(SimpleSyncClient.Installed) SimpleSyncClient.Open();
+                else await Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest"));
+            } catch {status.Text="Could not open SimpleSyncRGB.";}
+        };
+        rgb.Children.Add(openRgb);
 
         var media=new StackPanel {Spacing=3};
         stack.Children.Add(Section("Media","\uE8D6",media,()=>Active((Media.Enabled,"Media player"),(bridge.Shared.Output,"Audio output"))));

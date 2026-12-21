@@ -82,7 +82,13 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then UpdateStartup('--setup-startup');
+  if CurStep = ssPostInstall then begin
+    UpdateStartup('--setup-startup');
+    if FileExists(ExpandConstant('{app}\iCUESDK.x64_2019.dll')) and
+      (CompareText(GetSHA256OfFile(ExpandConstant('{app}\iCUESDK.x64_2019.dll')),
+        'D72FD819B91FD1D3B0C3DB2EA17A47DCFE3B38E26269AA967ECFEE10D2E93884') = 0) then
+        DeleteFile(ExpandConstant('{app}\iCUESDK.x64_2019.dll'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
