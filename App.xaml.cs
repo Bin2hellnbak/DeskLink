@@ -326,7 +326,7 @@ public partial class App : Application
         Option(rgb,"Control SimpleSyncRGB","Share PC RGB with Home Assistant. Colours and devices are managed in SimpleSyncRGB.",
             ()=>bridge.Shared.Rgb,value=>bridge.Share(s=>s with {Rgb=value}));
         var fadeControl=new StackPanel();
-        Option(fadeControl,"Fade time","Let Home Assistant change the duration of lighting transitions.",
+        Option(fadeControl,"RGB effect fade time","Let Home Assistant change the duration of lighting transitions.",
             ()=>bridge.Shared.RgbFade,value=>bridge.Share(s=>s with {RgbFade=value}));
         sections.Add(()=>fadeControl.Visibility=bridge.Shared.Rgb?Visibility.Visible:Visibility.Collapsed);
         rgb.Children.Add(fadeControl);

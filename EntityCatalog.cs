@@ -36,7 +36,8 @@ sealed class EntityCatalog
             (toggle?switches:buttons).Add(c.Key,c);
             (toggle?toggles:button).Add(c.Key,new(c.Name,c.Icon));
         }
-        Json=JsonSerializer.SerializeToUtf8Bytes(new {version=1,sensor,button,@switch=toggles},
+        Json=JsonSerializer.SerializeToUtf8Bytes(new {version=1,sensor,button,@switch=toggles,
+            number=new {fade_time=new {name="RGB effect fade time",icon="timer-outline",unit="s",min=0,max=5,step=0.05m}}},
             new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Tag=Convert.ToHexString(SHA256.HashData(Json)).ToLowerInvariant();
     }

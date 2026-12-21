@@ -51,6 +51,10 @@ api.Sync.Stub=(target,payload)=>{
         return new(200,new(enabledVendor=="icue"?vendor:null,enabledVendor=="chroma"?vendor:null,
             enabledVendor=="aura"?vendor:null,dynamicShared?JsonSerializer.SerializeToElement(new {level=rgbLevel}):null,dynamicShared,750));
     }
+    if(target=="fade") {
+        using var request=JsonDocument.Parse(payload);
+        return new(request.RootElement.GetProperty("milliseconds").GetInt32()==750?204:400);
+    }
     if(target=="light" && dynamicShared) {
         rgbLevel=JsonDocument.Parse(payload).RootElement.GetProperty("brightness").GetInt32();
         return new(204);
@@ -164,6 +168,7 @@ try {
     using(var catalogDoc=JsonDocument.Parse(catalogBytes))
     using(var legacyState=JsonDocument.Parse(await client.GetStringAsync("state"))) {
         var descriptors=catalogDoc.RootElement;
+        Check(descriptors.GetProperty("number").GetProperty("fade_time").GetProperty("name").GetString()=="RGB effect fade time");
         var tag=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(catalogBytes)).ToLowerInvariant();
         Check(legacyState.RootElement.GetProperty("catalog").GetString()==tag);
         Check(descriptors.GetProperty("version").GetInt32()==1);
@@ -245,6 +250,9 @@ try {
     var state=doc.RootElement;
     Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
     Check(state.GetProperty("fade_time").GetInt32()==750);
+    Check(state.GetProperty("numbers").GetProperty("fade_time").GetDecimal()==0.75m);
+    Check(await ShutdownRequest("""{"value":0.012}""","numbers/fade_time")==400);
+    Check(await ShutdownRequest("""{"value":0.75}""","numbers/fade_time")==204);
     Check(state.GetProperty("exposure").GetProperty("numbers").GetProperty("fade_time").GetBoolean());
     await api.Share(s=>s with {RgbFade=false});
     using(var localOnly=JsonDocument.Parse(await client.GetStringAsync("state"))) {
@@ -252,6 +260,7 @@ try {
         Check(!localOnly.RootElement.GetProperty("exposure").GetProperty("numbers").GetProperty("fade_time").GetBoolean());
         Check(localOnly.RootElement.GetProperty("exposure").GetProperty("light").GetBoolean());
     }
+    Check(await ShutdownRequest("""{"value":1}""","numbers/fade_time")==404);
     Check(await ShutdownRequest("""{"milliseconds":100}""","fade")==404);
     await api.Share(s=>s with {RgbFade=true});
     dynamicShared=false;

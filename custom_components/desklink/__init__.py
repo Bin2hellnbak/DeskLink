@@ -109,7 +109,7 @@ class Coordinator(DataUpdateCoordinator):
         if not isinstance(value, dict) or value.get("version") != 1:
             return {}
         result = {"version": 1}
-        for domain in ("sensor", "button", "switch"):
+        for domain in ("sensor", "button", "switch", "number"):
             entries = value.get(domain, {})
             if not isinstance(entries, dict) or len(entries) > 256:
                 return {}
@@ -126,10 +126,18 @@ class Coordinator(DataUpdateCoordinator):
                 icon = item.get("icon")
                 if isinstance(icon, str) and len(icon) <= 64 and icon.isascii() and icon.replace("-", "").isalnum():
                     desc["icon"] = icon
-                if domain == "sensor":
+                if domain in ("sensor", "number"):
                     unit = item.get("unit")
                     if isinstance(unit, str) and 0 < len(unit) <= 24 and unit.isprintable():
                         desc["unit"] = unit
+                if domain == "number":
+                    low, high, step = (item.get(k) for k in ("min", "max", "step"))
+                    if (not all(type(v) in (int, float) and -1e12 <= v <= 1e12
+                                for v in (low, high, step))
+                            or not 0 < step <= high - low or (high - low) / step > 1e9):
+                        continue
+                    desc.update(min=low, max=high, step=step)
+                if domain == "sensor":
                     kind = item.get("deviceClass")
                     if isinstance(kind, str) and kind.isascii() and kind.isidentifier() and len(kind) <= 40:
                         desc["deviceClass"] = kind
@@ -214,7 +222,11 @@ class Coordinator(DataUpdateCoordinator):
         self.media_enabled = saved.get("enabled", True)
         self.exposure = saved.get("exposure", {})
         self.catalog = self._catalog(saved.get("catalog"))
-        self.catalog_tag = saved.get("catalog_tag") if self.catalog else None
+        # Earlier clients discarded numeric descriptors even for a current PC tag.
+        if self.catalog and "number" not in saved["catalog"]:
+            self.catalog_tag = None
+        else:
+            self.catalog_tag = saved.get("catalog_tag") if self.catalog else None
         self.rgb_lock = asyncio.Lock()
         self.rgb = saved.get("rgb", {})
         self.pending = saved.get("pending")

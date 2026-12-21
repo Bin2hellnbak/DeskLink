@@ -263,7 +263,7 @@ sealed class Bridge
             custom=Custom.Buttons
         };
         return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=catalog.States(share),sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
-            fade_time=fade,icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
+            numbers=new {fade_time=fade/1000m},fade_time=fade,icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
             light=rgb?.Light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
             cpu=share.Cpu?Metrics.Cpu():null,memory=share.Memory?Metrics.Memory():null,
@@ -368,16 +368,25 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
-           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade"))
+           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade" || ctx.Request.Path=="/v1/numbers/fade_time"))
         {
             if(!sharing.Rgb) {ctx.Response.StatusCode=404;return;}
             var target=ctx.Request.Path.Value![4..].ToLowerInvariant();
+            bool numeric=target=="numbers/fade_time";
+            if(numeric) target="fade";
             if(target=="fade" && !sharing.RgbFade) {ctx.Response.StatusCode=404;return;}
             try {
                 using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
+                if(numeric) {
+                    using var data=JsonDocument.Parse(body,new(){MaxDepth=2});
+                    var root=data.RootElement;
+                    if(root.EnumerateObject().Count()!=1 || !root.GetProperty("value").TryGetDecimal(out var seconds)
+                        || seconds is <0 or >5 || seconds%0.05m!=0) {ctx.Response.StatusCode=400;return;}
+                    body=JsonSerializer.Serialize(new {milliseconds=(int)(seconds*1000)});
+                }
                 bool Authorized()=>sharing.Rgb && (target!="fade" || sharing.RgbFade) && credential==token && !ctx.RequestAborted.IsCancellationRequested;
                 var response=await Sync.Request(target,body,!ctx.Request.Headers.ContainsKey("X-DeskLink-Aura"),Authorized,ctx.RequestAborted);
                 ctx.Response.StatusCode=response.Status;

@@ -456,3 +456,32 @@ coord.exposure = {"numbers":{"fade_time":True}}
 update_number()
 assert len(fade_controls)==1
 print("Fade time number discovery, bounds, seconds and reconnect passed")
+
+assert fade._attr_name == "RGB effect fade time"
+desc = dict(name="Test slider", unit="%", min=0, max=100, step=0.5)
+coord.catalog = coord._catalog({"version":1, "number":{
+    "test_slider":desc, "../invalid":desc, "zero":dict(desc,step=0),
+    "bad":dict(desc,max=float("nan")), "bool":dict(desc,min=False),
+    "fade_time":dict(desc,name="RGB effect fade time",unit="s",max=5,step=0.05)}})
+assert set(coord.catalog["number"]) == {"test_slider","fade_time"}
+coord.exposure["numbers"]["test_slider"] = True
+update_number()
+assert len(fade_controls)==2
+slider = fade_controls[-1]
+assert slider.native_step == .5 and slider.native_unit_of_measurement == "%"
+coord.data = {"numbers":{"test_slider":12.5,"fade_time":0.75}}
+assert slider.value == 12.5
+slider.send = AsyncMock()
+asyncio.run(slider.async_set_native_value(11.5))
+slider.send.assert_awaited_once_with("numbers/test_slider", {"value":11.5})
+for invalid in [True, -1, 100.5, 1.25, float("nan")]:
+    try:
+        asyncio.run(slider.async_set_native_value(invalid))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Invalid slider value accepted")
+new_controls = []
+asyncio.run(numbers["async_setup_entry"](None, entry, new_controls.extend))
+assert len(new_controls)==2 and new_controls[0].native_value==0.75
+print("Dynamic numeric discovery and validation passed")
