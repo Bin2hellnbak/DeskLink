@@ -63,6 +63,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'Integration tests failed' }
           $asset = 'bin/Setup/DeskLink-Setup-x64.exe'
           "$((Get-FileHash $asset).Hash)  DeskLink-Setup-x64.exe" | Set-Content "$asset.sha256" -Encoding ascii
+          @{
+            tag_name = "v$version"
+            prerelease = $false
+            draft = $false
+            assets = @(@{name='DeskLink-Setup-x64.exe';size=(Get-Item $asset).Length;digest="sha256:$((Get-FileHash $asset).Hash)"})
+          } | ConvertTo-Json -Depth 4 -Compress | Set-Content bin/Setup/DeskLink-update.json -Encoding utf8NoBOM
           git archive --format=zip -o bin/Setup/DeskLink-Home-Assistant.zip HEAD custom_components
       - name: Publish installer and integration
         env:

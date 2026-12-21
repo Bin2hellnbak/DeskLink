@@ -10,7 +10,7 @@ Setup downloads .NET, the Windows App SDK and optional CPU helper installer file
 
 DeskLink checks GitHub for stable Windows releases 30 seconds after starting and every 24 hours. Open DeskLink to see the result, disable automatic checks or check manually. Choose **Install update** and confirm to download and restart in the tray. No installation runs without confirmation. The installer checks every dependency against its expected SHA-256 and downloads only missing or changed component packs. The app and setup engine ship together in each release. Home Assistant and SimpleSyncRGB update separately.
 
-DeskLink verifies the installer against the size and SHA-256 published by GitHub over HTTPS. This trusts the repository and GitHub account. It does not provide an independent publisher signature. Update checks send the app version to GitHub. Pairing secrets and PC readings stay out of these requests.
+DeskLink verifies the installer against the size and SHA-256 published in the release’s `DeskLink-update.json` over HTTPS. This trusts the repository and GitHub account. It does not provide an independent publisher signature. Update checks send the app version to GitHub. Pairing secrets and PC readings stay out of these requests.
 
 To upgrade an older copy without the updater, run the latest installer once. To uninstall, go to **Settings → Apps → Installed apps → DeskLink → Uninstall**. This removes the installed app, shortcuts and its startup entry. Pairing and preferences remain under `%LOCALAPPDATA%\DeskLink` for reinstall. For complete removal, revoke access in DeskLink first, remove the Home Assistant entry, uninstall the app and delete that settings folder.
 

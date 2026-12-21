@@ -9,7 +9,7 @@ sealed record Update(Version Version, long Size, string Digest)
     public static readonly Version Current = typeof(Update).Assembly.GetName().Version!;
     const string Setup = "DeskLink-Setup-x64.exe";
     const string Repository = "Bin2hellnbak/DeskLink";
-    const string Latest = "https://api.github.com/repos/" + Repository + "/releases/latest";
+    const string Latest = "https://github.com/" + Repository + "/releases/latest/download/DeskLink-update.json";
     static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeskLink");
     static readonly string Disabled = Path.Combine(Data,"updates.disabled");
     public static bool Installed {
