@@ -28,7 +28,7 @@ sealed class EntityCatalog
             ["sleep"]=new("Sleep","power-sleep"),["lock"]=new("Lock","lock")
         };
         var toggles=new Dictionary<string,Description> {
-            [Accent]=new("Follow Windows accent colour","palette")
+            [Accent]=new("RGB Follow Windows accent colour","palette")
         };
         foreach(var c in controls) {
             if(c.Key.Length is <1 or >64 || !char.IsAsciiLetterLower(c.Key[0]) ||

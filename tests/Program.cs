@@ -232,7 +232,7 @@ try {
     using(var catalogDoc=JsonDocument.Parse(catalogBytes))
     using(var legacyState=JsonDocument.Parse(await client.GetStringAsync("state"))) {
         var descriptors=catalogDoc.RootElement;
-        Check(descriptors.GetProperty("switch").GetProperty("rgb_follow_accent").GetProperty("name").GetString()=="Follow Windows accent colour");
+        Check(descriptors.GetProperty("switch").GetProperty("rgb_follow_accent").GetProperty("name").GetString()=="RGB Follow Windows accent colour");
         Check(descriptors.GetProperty("number").GetProperty("fade_time").GetProperty("name").GetString()=="RGB effect fade time");
         var tag=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(catalogBytes)).ToLowerInvariant();
         Check(legacyState.RootElement.GetProperty("catalog").GetString()==tag);
