@@ -17,7 +17,7 @@ namespace DeskLink;
 
 // Legacy installations already allowed shutdown and output switching via Media.
 sealed record Sharing(bool Shutdown=false,bool Restart=false,bool Sleep=false,bool Cpu=true,
-    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false,string[]? Sensors=null,bool RgbFade=true)
+    bool Memory=true,bool Uptime=true,bool Display=true,bool Output=false,bool Rgb=true,bool Lock=false,string[]? Sensors=null,bool RgbFade=true,bool RgbAccent=true)
 {
     public bool HasSensor(string key)=>Sensors?.Contains(key)==true;
     public Sharing WithSensor(string key,bool on)
@@ -260,6 +260,12 @@ sealed class Bridge
         // An unavailable process is temporary. Only explicit opt-outs remove the entity.
         var numbers=new Dictionary<string,bool>();
         if(!share.Rgb || !share.RgbFade || rgb!=null) numbers["fade_time"]=fade.HasValue;
+        var switchFlags=catalog.Exposure(share,true);
+        var switchValues=catalog.States(share);
+        bool accent=share.Rgb && share.RgbAccent &&
+            (rgb==null ? SimpleSyncClient.Installed : rgb.FollowAccent.HasValue);
+        switchFlags[EntityCatalog.Accent]=accent;
+        if(accent) switchValues[EntityCatalog.Accent]=rgb?.FollowAccent;
         var exposure=new {
             numbers,
             media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
@@ -267,10 +273,10 @@ sealed class Bridge
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
             shutdown=share.Shutdown,restart=share.Restart,sleep=share.Sleep,@lock=share.Lock,
             sensors=PcSensors.List.ToDictionary(s=>s.Key,s=>share.HasSensor(s.Key)),
-            actions=catalog.Exposure(share,false),switches=catalog.Exposure(share,true),
+            actions=catalog.Exposure(share,false),switches=switchFlags,
             custom=Custom.Buttons
         };
-        return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=catalog.States(share),sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
+        return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=switchValues,sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
             numbers=new {fade_time=fade/1000m},fade_time=fade,icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
             light=rgb?.Light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
@@ -376,10 +382,13 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
-           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade" || ctx.Request.Path=="/v1/numbers/fade_time"))
+           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade" || ctx.Request.Path=="/v1/numbers/fade_time" || ctx.Request.Path=="/v1/switches/"+EntityCatalog.Accent))
         {
             if(!sharing.Rgb) {ctx.Response.StatusCode=404;return;}
             var target=ctx.Request.Path.Value![4..].ToLowerInvariant();
+            bool accent=target=="switches/"+EntityCatalog.Accent;
+            if(accent && !sharing.RgbAccent) {ctx.Response.StatusCode=404;return;}
+            if(accent) target="follow_accent";
             bool numeric=target=="numbers/fade_time";
             if(numeric) target="fade";
             if(target=="fade" && !sharing.RgbFade) {ctx.Response.StatusCode=404;return;}
@@ -388,6 +397,14 @@ sealed class Bridge
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
+                if(accent) {
+                    using var data=JsonDocument.Parse(body,new(){MaxDepth=1});
+                    var root=data.RootElement;
+                    if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Count()!=1 ||
+                       !root.TryGetProperty("value",out var value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        {ctx.Response.StatusCode=400;return;}
+                    body=JsonSerializer.Serialize(new {value=value.GetBoolean()});
+                }
                 if(numeric) {
                     using var data=JsonDocument.Parse(body,new(){MaxDepth=2});
                     var root=data.RootElement;
@@ -395,7 +412,7 @@ sealed class Bridge
                         || seconds is <0 or >5 || seconds%0.05m!=0) {ctx.Response.StatusCode=400;return;}
                     body=JsonSerializer.Serialize(new {milliseconds=(int)(seconds*1000)});
                 }
-                bool Authorized()=>sharing.Rgb && (target!="fade" || sharing.RgbFade) && credential==token && !ctx.RequestAborted.IsCancellationRequested;
+                bool Authorized()=>sharing.Rgb && (!accent || sharing.RgbAccent) && (target!="fade" || sharing.RgbFade) && credential==token && !ctx.RequestAborted.IsCancellationRequested;
                 var response=await Sync.Request(target,body,!ctx.Request.Headers.ContainsKey("X-DeskLink-Aura"),Authorized,ctx.RequestAborted);
                 ctx.Response.StatusCode=response.Status;
             }

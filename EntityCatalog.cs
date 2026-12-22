@@ -7,6 +7,7 @@ namespace DeskLink;
 
 sealed class EntityCatalog
 {
+    public const string Accent="rgb_follow_accent";
     internal sealed record Description(string Name,string? Icon=null,string? Unit=null,
         string? DeviceClass=null,bool Measurement=false);
     internal sealed record Control(string Key,string Name,string Icon,Func<Sharing,bool> Shared,
@@ -26,7 +27,9 @@ sealed class EntityCatalog
             ["shutdown"]=new("Shutdown","power"),["restart"]=new("Restart","restart"),
             ["sleep"]=new("Sleep","power-sleep"),["lock"]=new("Lock","lock")
         };
-        var toggles=new Dictionary<string,Description>();
+        var toggles=new Dictionary<string,Description> {
+            [Accent]=new("Follow Windows accent colour","palette")
+        };
         foreach(var c in controls) {
             if(c.Key.Length is <1 or >64 || !char.IsAsciiLetterLower(c.Key[0]) ||
                 c.Key.Any(ch=>!(char.IsAsciiLetterLower(ch) || char.IsAsciiDigit(ch) || ch=='_')) ||
