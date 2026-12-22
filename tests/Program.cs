@@ -9,6 +9,15 @@ if(args.Contains("--check-updates")){
     return;
 }
 using var workspace=TestWorkspace.Instance;
+if(args.Contains("--check-tray")){
+    TrayMenuTests.CheckSavedProfiles();
+    return;
+}
+TrayMenuTests.Run();
+if(args.Contains("--tray-tests")){
+    await DisplayChecks.Run();
+    return;
+}
 await UpdateTests.Run();
 if(args.Contains("--update-tests")) return;
 

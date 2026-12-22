@@ -24,22 +24,16 @@ sealed class Tray : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     struct Point { public int x,y; }
     [DllImport("user32")] static extern bool GetCursorPos(out Point position);
-    [DllImport("user32")] static extern nint CreatePopupMenu();
-    [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(nint menu,uint flags,nuint command,string text);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32")] static extern uint TrackPopupMenuEx(nint menu,uint flags,int x,int y,nint owner,nint parameters);
-    [DllImport("user32")] static extern bool DestroyMenu(nint menu);
     [DllImport("comctl32")] static extern bool RemoveWindowSubclass(nint hwnd,Proc callback,nuint id);
 
-    static uint ShowMenu(nint hwnd)
+    static uint ShowMenu(nint hwnd,nint menu)
     {
         if(!GetCursorPos(out var point)) return 0;
-        var menu=CreatePopupMenu();
         if(menu==0) return 0;
         try
         {
-            AppendMenu(menu,0,1,"Open app");
-            AppendMenu(menu,0,2,"Exit");
             // Foreground ownership lets Windows dismiss the menu on an outside click.
             SetForegroundWindow(hwnd);
             const uint ReturnCommand=0x100, RightButton=2, BottomAlign=0x20;
@@ -47,7 +41,6 @@ sealed class Tray : IDisposable
         }
         finally
         {
-            DestroyMenu(menu);
             PostMessage(hwnd,0,0,0);
         }
     }
@@ -62,7 +55,8 @@ sealed class Tray : IDisposable
     bool registered;
     readonly Proc proc;
     IconData info;
-    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged,Action<bool> sessionChanged)
+    public Tray(nint hwnd,Action show,Action quit,Action displayChanged,Action<bool> powerChanged,Action<bool> sessionChanged,
+        Func<TrayMenu> createMenu,Action<string> selectProfile)
     {
         int size=(int)(GetDpiForWindow(hwnd)/6);
         info=new(){size=Marshal.SizeOf<IconData>(),handle=hwnd,id=1,flags=7,callback=0x8051,
@@ -79,11 +73,11 @@ sealed class Tray : IDisposable
             if (m==restore || (m==info.callback && (l==0x202 || l==0x400))) show();
             if (m==info.callback && l==0x205)
             {
-                switch(ShowMenu(h))
-                {
-                    case 1: show(); break;
-                    case 2: quit(); break;
-                }
+                using var menu=createMenu();
+                uint command=ShowMenu(h,menu.Handle);
+                if(command==TrayMenu.Open) show();
+                else if(command==TrayMenu.Exit) quit();
+                else if(menu.Selection(command) is string name) selectProfile(name);
                 return 0;
             }
             return DefSubclassProc(h,m,w,l);

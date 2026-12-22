@@ -31,7 +31,9 @@ public partial class App : Application
         window = new Window {Title="DeskLink", SystemBackdrop=new MicaBackdrop()};
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"DeskLink.ico"));
         window.AppWindow.Closing += (_,e) => { if(!quitting) { e.Cancel=true; Hide(); } };
-        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.DevicesChanged,_=>{},bridge.SessionChanged);
+        tray = new Tray(WindowNative.GetWindowHandle(window),RequestShow,()=>window.DispatcherQueue.TryEnqueue(Quit),bridge.DevicesChanged,_=>{},bridge.SessionChanged,
+            ()=>new TrayMenu(bridge.Shared.Display ? bridge.Profiles.Refresh() : null,switchingProfile),
+            name=>window.DispatcherQueue.TryEnqueue(()=>SwitchTrayProfile(name)));
         bridge.Notice.Register(bridge.Countdown);
         cancel=new();
         var queue=window.DispatcherQueue;

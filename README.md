@@ -28,7 +28,7 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 
 ## Connect
 
-1. Launch DeskLink on Windows. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app** or **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Use **Start at sign-in** to choose Off, Standard or High priority.
+1. Launch DeskLink on Windows. Left-click the tray icon to open the window. Closing hides it. Right-click for **Open app**, enabled display profiles and **Exit**. Exit stops DeskLink until you launch it again or sign in with startup enabled. Use **Start at sign-in** to choose Off, Standard or High priority.
 2. If you installed with HACS, skip to step 3. For manual installation, remove any old DeskLink configuration entry before upgrading from version 1. Copy the custom_components/desklink folder into your Home Assistant configuration directory (or extract DeskLink-Home-Assistant.zip beside configuration.yaml) so the integration lives at custom_components/desklink/manifest.json. Restart Home Assistant. Zeroconf must be enabled (normally included in default_config).
 3. Open **Settings → Devices & services** and choose the discovered DeskLink PC. Click **Copy pairing key** in the Windows app. Match the PC identifier and paste the key into Home Assistant. Treat it as a password. Replace the clipboard contents after pairing. **Revoke access** invalidates the key. Remove the entry and pair again to reconnect.
 4. Expand **Commands**, **Sensors**, **RGB**, **Media** or **Display profiles** to choose what to share. Home Assistant adds or removes entities automatically. Removing an entity can clear custom names and IDs. Home Assistant history can retain past data.
@@ -37,6 +37,8 @@ If the link does not open, go to **HACS → ⋮ → Custom repositories**. Add h
 Use a trusted LAN. Both devices must share an IPv4 subnet with multicast enabled. If discovery fails, check guest isolation, VPNs and host firewalls. The Windows executable needs incoming mDNS (UDP 5353) and HTTPS (TCP 48526) on the trusted network. Scope firewall access to the local subnet and private profile. Never forward these ports to the Internet. DeskLink does not edit firewall policy. Network changes are checked every 30 seconds.
 
 ## Display profiles
+
+With **Display profile** on, right-click the DeskLink tray icon and choose a saved layout. A checkmark shows the current layout. If no profile matches, none is checked. Turning the option off hides profiles in the tray and Home Assistant. You can still apply them in DeskLink or use local shortcuts.
 
 Open DeskLink from the tray, expand **Display profiles** and use **Display settings** to arrange the screens in Windows. Select **Save current layout**, enter a name and repeat for other layouts. Select a saved profile to review each display. **Update** replaces it with your current Windows settings and keeps the name and shortcuts. You can also **Apply**, **Rename** or **Delete** a profile. Deleting a profile leaves the current display settings alone.
 

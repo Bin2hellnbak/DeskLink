@@ -7,12 +7,33 @@ public partial class App
 {
     Action? refreshProfiles;
 
+    bool switchingProfile;
+
+    async void SwitchTrayProfile(string name)
+    {
+        if(quitting || switchingProfile || !bridge.Shared.Display) return;
+        switchingProfile=true;
+        bool applied=false;
+        try {
+            var token=cancel!.Token;
+            applied=await Task.Run(()=>bridge.Profiles.Switch(name,()=>!token.IsCancellationRequested && bridge.Shared.Display));
+        }
+        catch { /* Show the same recovery guidance for driver or verification errors. */ }
+        finally {switchingProfile=false;}
+        if(quitting) return;
+        if(!applied){
+            status.Text=$"Could not apply “{name}”. Check your displays and saved profile.";
+            RequestShow();
+        }
+        if(window.Content!=null) Refresh();
+    }
+
     UIElement ProfilePanel()
     {
         var profiles=bridge.Profiles;
         var panel=new StackPanel {Spacing=10};
         var section=Section("Display profiles","\uE7F8",panel,()=>bridge.Shared.Display ? "Shared with Home Assistant" : "Local only");
-        Option(panel,"Display profile","Local profiles and shortcuts always work.",()=>bridge.Shared.Display,
+        Option(panel,"Display profile","Show saved profiles in the tray and Home Assistant. Local shortcuts always work.",()=>bridge.Shared.Display,
             value=>bridge.Share(s=>s with {Display=value}));
         var summary=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=13};
         var feedback=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=14,Visibility=Visibility.Collapsed};
