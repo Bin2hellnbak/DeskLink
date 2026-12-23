@@ -23,6 +23,7 @@ class Lighting(DeskEntity, LightEntity):
     _attr_supported_color_modes = {ColorMode.RGB}
     _attr_color_mode = ColorMode.RGB
     _effects = {"Solid":"solid", "Rainbow cycle":"cycle", "Rainbow wave":"wave"}
+    _follow = {"Follow Windows accent colour": "accent", "Follow monitor colour": "monitor"}
     _names = {"icue": "Corsair iCUE", "chroma": "Razer Chroma", "aura": "ASUS Aura", "light": "Dynamic Lighting"}
 
     @property
@@ -60,43 +61,50 @@ class Lighting(DeskEntity, LightEntity):
     @property
     def effect_list(self):
         vendors = [item for key, item in self.targets.items() if key != "light"]
+        follow = self.coordinator.exposure.get("follow_effects")
         if not vendors:
-            return None
+            return ["Solid", "Follow Windows accent colour"] if follow and self.targets else None
         if all("effect" in item for item in vendors):
-            return [*self._effects, "Vendor profile"]
+            return [*self._effects, *(self._follow if follow else ()), "Vendor profile"]
         return ["Solid", "Vendor profile"]
 
     @property
     def effect(self):
         if not self.effect_list:
             return None
+        for name, code in self._follow.items():
+            if name in self.effect_list and any(v.get("effect") == code for v in self.targets.values()):
+                return name
         for item in self.targets.values():
             if item.get("controlled"):
                 return next((name for name, code in self._effects.items() if code == item.get("effect")), "Solid")
-        return "Vendor profile"
+        return "Vendor profile" if "Vendor profile" in self.effect_list else "Solid"
 
     async def _apply(self, targets, body):
         if not targets:
             raise HomeAssistantError("No compatible lighting controls available")
         fallback = {"brightness": self.value["level"] or 100, "color": dict(zip("rgb", self.rgb_color))}
-        if self.effect in self._effects and "effect" in (self.value or {}):
-            fallback["effect"] = self._effects[self.effect]
+        modes = self._effects | self._follow
+        if self.effect in modes and "effect" in (self.value or {}):
+            fallback["effect"] = modes[self.effect]
         errors = await self.coordinator.set_rgb(targets, body, fallback)
-        failures = [f"{self._names[key]} ({result})"
+        failures = [f"{self._names.get(key, 'PC RGB')} ({result})"
                     for key, result in errors.items()]
         if failures:
             raise HomeAssistantError("Could not update " + ", ".join(failures))
 
     async def async_turn_on(self, **kwargs):
         targets = self.targets
+        if kwargs.get("effect") in self._follow and kwargs["effect"] not in (self.effect_list or ()):
+            raise HomeAssistantError("Enable Follow effects in DeskLink and a compatible lighting system in SimpleSyncRGB")
         if kwargs.get("effect") == "Vendor profile":
             await self._apply([key for key in targets if key != "light"], {"release": True})
             return
         body = {"state": "ON"}
-        if self.effect_list and "Rainbow cycle" in self.effect_list:
+        if self.effect_list and ("Rainbow cycle" in self.effect_list or self.coordinator.exposure.get("follow_effects")):
             effect = kwargs.get("effect") or ("Solid" if "rgb_color" in kwargs else self.effect)
-            body["effect"] = self._effects.get(effect, "solid")
-            if body["effect"] != "solid":
+            body["effect"] = (self._effects | self._follow).get(effect, "solid")
+            if body["effect"] not in ("solid", "accent"):
                 targets = {key: item for key, item in targets.items() if key != "light"}
         if "brightness" in kwargs:
             body["brightness"] = max(1, round(kwargs["brightness"] * 100 / 255))

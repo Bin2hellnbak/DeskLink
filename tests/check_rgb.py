@@ -151,6 +151,31 @@ async def check():
     await light.async_turn_on(rgb_color=(1,2,3))
     assert light.effect == "Solid"
 
+    coordinator.exposure = {"rgb_effects":True,"follow_effects":True}
+    assert light.effect_list == ["Solid","Rainbow cycle","Rainbow wave","Follow Windows accent colour","Follow monitor colour","Vendor profile"]
+    for name, mode in (("Follow monitor colour","monitor"), ("Follow Windows accent colour","accent")):
+        await light.async_turn_on(effect=name)
+        await light.async_turn_on(brightness=160)
+        assert light.effect == name and coordinator.pending["effect"] == mode
+        await light.async_turn_off()
+        assert light.effect == name and not light.is_on
+        await light.async_turn_on()
+        assert light.is_on and light.effect == name
+    sent.clear()
+    async def modern(key, body=None):
+        if key.startswith("state"):
+            return {"icue":dict(data["icue"],effect="solid"),"exposure":coordinator.exposure,"rgb_accent":True}
+        sent[key]=body
+    coordinator.api.request = modern
+    coordinator.data = await coordinator._async_update_data()
+    assert light.effect == "Follow Windows accent colour" and sent["rgb"]["effect"] == "accent"
+    await light.async_turn_on(effect="Follow monitor colour")
+    assert sent["rgb"]["effect"]=="monitor" and len(sent)==1
+    await light.async_turn_on(rgb_color=(10,20,30))
+    assert sent["rgb"]["effect"]=="solid"
+    coordinator.exposure["follow_effects"]=False
+    assert "Follow monitor colour" not in light.effect_list
+
 
 async def migration():
     code = (Path(__file__).resolve().parents[1] / "custom_components/desklink/__init__.py").read_text()

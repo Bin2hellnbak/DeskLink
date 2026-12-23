@@ -7,7 +7,7 @@ namespace DeskLink;
 // Only the existing PC RGB data contract crosses the process boundary.
 sealed class SimpleSyncClient
 {
-    internal sealed record Snapshot(JsonElement? Icue,JsonElement? Chroma,JsonElement? Aura,JsonElement? Light,bool DynamicEnabled,int? FadeMs=null,bool? FollowAccent=null)
+    internal sealed record Snapshot(JsonElement? Icue,JsonElement? Chroma,JsonElement? Aura,JsonElement? Light,bool DynamicEnabled,int? FadeMs=null,bool? FollowAccent=null,bool FollowEffects=false,bool ScreenActive=false)
     {
         public bool Any=>DynamicEnabled || Icue!=null || Chroma!=null || Aura!=null;
     }

@@ -65,6 +65,8 @@ class Api:
                     raise HomeAssistantError("Shutdown was not scheduled. Check DeskLink notifications in Windows and close any notification preview.")
                 if response.status == 409 and path == "display/profile":
                     raise HomeAssistantError("Could not apply display profile. Check connected monitors and the saved layout in DeskLink.")
+                if response.status == 409 and path == "rgb":
+                    raise StoredByPc("Check the lighting driver status in SimpleSyncRGB")
                 if response.status == 409 and path == "icue":
                     raise StoredByPc("Open iCUE, allow DeskLink SDK access and turn off Device Memory Mode, then retry")
                 if response.status == 409 and path == "aura":
@@ -255,13 +257,16 @@ class Coordinator(DataUpdateCoordinator):
                     if key != "light":
                         data[key]["controlled"] = False
                 else:
-                    if key != "light" and "effect" in self.pending:
+                    if (key != "light" or self.exposure.get("follow_effects")) and "effect" in self.pending:
                         data[key]["effect"] = self.pending["effect"]
                     data[key].update(self.pending["color"], level=self.pending["brightness"],
                                      enabled=self.pending["state"] == "ON", controlled=key != "light")
         return data
 
-    async def _send_rgb(self, targets, body):
+    async def _send_rgb(self, targets, body, exposure=None):
+        capabilities = self.exposure if exposure is None else exposure
+        if targets and capabilities.get("rgb_effects"):
+            targets = ["rgb"]
         results = await asyncio.gather(*(self.api.request(key, body) for key in targets),
                                        return_exceptions=True)
         return {key: result for key, result in zip(targets, results) if isinstance(result, Exception)}
@@ -296,7 +301,7 @@ class Coordinator(DataUpdateCoordinator):
                            if state.get(key) is not None and not (key == "light" and (
                                self.pending.get("release") or (self.pending.get("state") == "ON"
                                and self.pending.get("effect") in ("cycle", "wave"))))]
-                errors = await self._send_rgb(targets, self.pending)
+                errors = await self._send_rgb(targets, self.pending, state.get("exposure", {}))
                 for error in errors.values():
                     if not isinstance(error, StoredByPc):
                         raise error
@@ -315,6 +320,9 @@ class Coordinator(DataUpdateCoordinator):
         exposure = state.get("exposure", {})
         enabled = exposure.get("media", state.get("shutdown", state.get("media") is not None))
         rgb = {key: state[key] for key in ("icue", "chroma", "aura", "light") if state.get(key) is not None}
+        if state.get("rgb_accent") and exposure.get("follow_effects"):
+            for value in rgb.values():
+                value["effect"] = "accent"
         discovered = await self._discover(state.get("catalog"))
         immediate = discovered or replay or enabled != self.media_enabled or rgb.keys() != self.rgb.keys() or exposure != self.exposure
         self.exposure = exposure

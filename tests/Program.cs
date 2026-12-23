@@ -61,6 +61,7 @@ await DisplayChecks.Run();
 var api=new Bridge();
 bool dynamicShared=true;
 bool? followAccent=null;
+bool combined=false;
 string? enabledVendor=null;
 int forwarded=0,rgbLevel=0;
 api.Sync.Stub=(target,payload)=>{
@@ -68,10 +69,15 @@ api.Sync.Stub=(target,payload)=>{
     if(target is "state" or "ready") {
         JsonElement? vendor=JsonSerializer.SerializeToElement(new {controlled=false});
         return new(200,new(enabledVendor=="icue"?vendor:null,enabledVendor=="chroma"?vendor:null,
-            enabledVendor=="aura"?vendor:null,dynamicShared?JsonSerializer.SerializeToElement(new {level=rgbLevel}):null,dynamicShared,750,followAccent));
+            enabledVendor=="aura"?vendor:null,dynamicShared?JsonSerializer.SerializeToElement(new {level=rgbLevel}):null,dynamicShared,750,followAccent,combined));
     }
     if(target=="follow_accent" && followAccent.HasValue) {
         followAccent=JsonDocument.Parse(payload).RootElement.GetProperty("value").GetBoolean();
+        return new(204);
+    }
+    if(target=="rgb" && combined) {
+        using var command=JsonDocument.Parse(payload);
+        followAccent=command.RootElement.GetProperty("effect").GetString()=="accent";
         return new(204);
     }
     if(target=="fade") {
@@ -128,6 +134,68 @@ try {
     Check(await ShutdownRequest(confirmShutdown,customPath)==401);
     Check(!api.Connected);
     client.DefaultRequestHeaders.Authorization=new("Bearer",pair[1]);
+    const string accentKey="rgb_follow_accent",accentPath="switches/"+accentKey;
+    async Task TestFollow()
+    {
+        combined=true;
+        Check(await ShutdownRequest("""{"state":"ON","effect":"accent"}""","rgb")==204);
+        using(var modern=JsonDocument.Parse(await client.GetStringAsync("state"))) {
+            var info=modern.RootElement;
+            Check(info.GetProperty("exposure").GetProperty("follow_effects").GetBoolean());
+            Check(info.GetProperty("rgb_accent").GetBoolean());
+            Check(!info.GetProperty("exposure").GetProperty("switches").GetProperty(accentKey).GetBoolean());
+        }
+        Check(await ShutdownRequest("""{"state":"ON","effect":"monitor"}""","rgb")==204 && followAccent==false);
+        Check(await ShutdownRequest("""{"state":"ON","effect":"invalid"}""","rgb")==400);
+        await api.Share(s=>s with {RgbAccent=false});
+        Check(await ShutdownRequest("""{"state":"ON","effect":"monitor"}""","rgb")==404);
+        Check(await ShutdownRequest("""{"state":"ON","effect":"accent"}""","rgb")==404);
+        await api.Share(s=>s with {RgbAccent=true});
+        combined=false;
+        Console.WriteLine("Single RGB endpoint, follow effects, permissions and switch retirement passed");
+    }
+    if(args.Contains("--rgb-tests")) {await TestFollow();return;}
+    if(args.Contains("--check-live-monitor")) {
+        // Opt-in local test on a PC already following the accent, with no registry writes.
+        api.Sync.Stub=null;
+        var beforeRgb=(await api.Sync.Request("state")).State!;
+        Check(beforeRgb.FollowEffects && beforeRgb.FollowAccent==true && !beforeRgb.DynamicEnabled);
+        var originalLamps=new[]{beforeRgb.Icue,beforeRgb.Chroma,beforeRgb.Aura};
+        Check(originalLamps.Any(x=>x!=null) && originalLamps.All(x=>x==null || x.Value.GetProperty("enabled").GetBoolean()));
+        using var process=System.Diagnostics.Process.GetProcessesByName("SimpleSyncRGB")
+            .First(p=>p.MainModule?.FileName==SimpleSyncClient.Exe);
+        async Task Measure(string label) {
+            process.Refresh();
+            var cpu=process.TotalProcessorTime;
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            await Task.Delay(7000);
+            process.Refresh();
+            Console.WriteLine($"{label}: CPU {(process.TotalProcessorTime-cpu).TotalSeconds/clock.Elapsed.TotalSeconds/Environment.ProcessorCount:P3}, private {process.PrivateMemorySize64/1048576d:F1} MiB, working set {process.WorkingSet64/1048576d:F1} MiB");
+        }
+        await Measure("Accent");
+        try {
+            Check(await ShutdownRequest("""{"state":"ON","effect":"monitor"}""","rgb")==204);
+            await Task.Delay(1800);
+            await Measure("Monitor");
+            using var liveState=JsonDocument.Parse(await client.GetStringAsync("state"));
+            var root=liveState.RootElement;
+            Check(!root.GetProperty("exposure").GetProperty("switches").GetProperty("rgb_follow_accent").GetBoolean());
+            Check(root.GetProperty("exposure").GetProperty("follow_effects").GetBoolean());
+            foreach(var key in new[]{"icue","chroma","aura"}) {
+                var item=root.GetProperty(key);
+                if(item.ValueKind!=JsonValueKind.Null) Check(item.GetProperty("effect").GetString()=="monitor");
+            }
+            Check((await api.Sync.Request("state")).State!.ScreenActive);
+            Console.WriteLine("Live monitor sampling and combined lighting state verified");
+        } finally {
+            Check((await api.Sync.Request("rgb","""{"state":"ON","effect":"accent"}""")).Status==204);
+            await Task.Delay(1800);
+            var restored=(await api.Sync.Request("state")).State!;
+            Check(restored.FollowAccent==true && !restored.ScreenActive && restored.FadeMs==beforeRgb.FadeMs);
+            await Measure("Restored accent");
+        }
+        return;
+    }
     if(args.Contains("--check-pairing")){
         await client.GetStringAsync("state");
         Check(SpinWait.SpinUntil(()=>api.Connected,1000));
@@ -323,7 +391,6 @@ try {
     using var doc=JsonDocument.Parse(await client.GetStringAsync("state"));
     var state=doc.RootElement;
     Check(state.GetProperty("light").GetProperty("level").GetInt32()==65);
-    const string accentKey="rgb_follow_accent",accentPath="switches/"+accentKey;
     Check(!state.GetProperty("exposure").GetProperty("switches").GetProperty(accentKey).GetBoolean());
     followAccent=false;
     using(var supported=JsonDocument.Parse(await client.GetStringAsync("state"))) {
@@ -342,6 +409,7 @@ try {
     await api.Share(s=>s with {RgbAccent=true});
     Check(await ShutdownRequest("""{"value":false}""",accentPath)==204 && followAccent==false);
     Console.WriteLine("Accent switch discovery, old clients, validation, command and revocation passed");
+    await TestFollow();
     Check(state.GetProperty("fade_time").GetInt32()==750);
     Check(state.GetProperty("numbers").GetProperty("fade_time").GetDecimal()==0.75m);
     Check(await ShutdownRequest("""{"value":0.012}""","numbers/fade_time")==400);

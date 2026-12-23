@@ -262,12 +262,14 @@ sealed class Bridge
         if(!share.Rgb || !share.RgbFade || rgb!=null) numbers["fade_time"]=fade.HasValue;
         var switchFlags=catalog.Exposure(share,true);
         var switchValues=catalog.States(share);
-        bool accent=share.Rgb && share.RgbAccent &&
-            (rgb==null ? SimpleSyncClient.Installed : rgb.FollowAccent.HasValue);
+        bool combined=share.Rgb && rgb?.FollowEffects==true;
+        bool follow=combined && share.RgbAccent;
+        // Keep the legacy switch only for older SimpleSyncRGB installations.
+        bool accent=share.Rgb && share.RgbAccent && !combined && rgb?.FollowAccent!=null;
         switchFlags[EntityCatalog.Accent]=accent;
         if(accent) switchValues[EntityCatalog.Accent]=rgb?.FollowAccent;
         var exposure=new {
-            numbers,
+            numbers,rgb_effects=combined,follow_effects=follow,
             media=playerEnabled, audio_output=share.Output, display_profile=share.Display,
             light=share.Rgb && (rgb?.Any ?? SimpleSyncClient.Installed),
             cpu=share.Cpu,memory=share.Memory,uptime=share.Uptime,
@@ -276,7 +278,7 @@ sealed class Bridge
             actions=catalog.Exposure(share,false),switches=switchFlags,
             custom=Custom.Buttons
         };
-        return Results.Json(new {revision,exposure,catalog=catalog.Tag,switches=switchValues,sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
+        return Results.Json(new {revision,exposure,rgb_accent=follow && rgb?.FollowAccent==true,catalog=catalog.Tag,switches=switchValues,sensors=sensors.Read(share),audioOutput,displayProfile=share.Display?Profiles.Refresh():null,
             numbers=new {fade_time=fade/1000m},fade_time=fade,icue=rgb?.Icue,chroma=rgb?.Chroma,aura=rgb?.Aura,
             playback=playerEnabled?media.Playback:null,audio=playerEnabled,name=Environment.MachineName,
             light=rgb?.Light,shutdown=playerEnabled && share.Shutdown,media=playerEnabled?player:null,
@@ -382,7 +384,7 @@ sealed class Bridge
             return;
         }
         if(ctx.Request.Method=="POST" && ctx.Request.HasJsonContentType() &&
-           (ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade" || ctx.Request.Path=="/v1/numbers/fade_time" || ctx.Request.Path=="/v1/switches/"+EntityCatalog.Accent))
+           (ctx.Request.Path=="/v1/rgb" || ctx.Request.Path=="/v1/icue" || ctx.Request.Path=="/v1/chroma" || ctx.Request.Path=="/v1/aura" || ctx.Request.Path=="/v1/light" || ctx.Request.Path=="/v1/fade" || ctx.Request.Path=="/v1/numbers/fade_time" || ctx.Request.Path=="/v1/switches/"+EntityCatalog.Accent))
         {
             if(!sharing.Rgb) {ctx.Response.StatusCode=404;return;}
             var target=ctx.Request.Path.Value![4..].ToLowerInvariant();
@@ -397,6 +399,19 @@ sealed class Bridge
                 deadline.CancelAfter(3000);
                 using var reader=new StreamReader(ctx.Request.Body);
                 var body=await reader.ReadToEndAsync(deadline.Token);
+                bool follow=false;
+                if(target=="rgb") {
+                    using var data=JsonDocument.Parse(body,new(){MaxDepth=3});
+                    var root=data.RootElement;
+                    if(root.ValueKind!=JsonValueKind.Object || root.EnumerateObject().Any(p=>p.Name is not ("effect" or "color" or "state" or "brightness" or "release")))
+                        {ctx.Response.StatusCode=400;return;}
+                    if(root.TryGetProperty("effect",out var effect)) {
+                        if(effect.GetString() is not ("solid" or "cycle" or "wave" or "accent" or "monitor"))
+                            {ctx.Response.StatusCode=400;return;}
+                        follow=effect.GetString() is "monitor" or "accent";
+                        if(follow && !sharing.RgbAccent) {ctx.Response.StatusCode=404;return;}
+                    }
+                }
                 if(accent) {
                     using var data=JsonDocument.Parse(body,new(){MaxDepth=1});
                     var root=data.RootElement;
@@ -412,7 +427,7 @@ sealed class Bridge
                         || seconds is <0 or >5 || seconds%0.05m!=0) {ctx.Response.StatusCode=400;return;}
                     body=JsonSerializer.Serialize(new {milliseconds=(int)(seconds*1000)});
                 }
-                bool Authorized()=>sharing.Rgb && (!accent || sharing.RgbAccent) && (target!="fade" || sharing.RgbFade) && credential==token && !ctx.RequestAborted.IsCancellationRequested;
+                bool Authorized()=>sharing.Rgb && (!(accent || follow) || sharing.RgbAccent) && (target!="fade" || sharing.RgbFade) && credential==token && !ctx.RequestAborted.IsCancellationRequested;
                 var response=await Sync.Request(target,body,!ctx.Request.Headers.ContainsKey("X-DeskLink-Aura"),Authorized,ctx.RequestAborted);
                 ctx.Response.StatusCode=response.Status;
             }

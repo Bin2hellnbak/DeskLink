@@ -137,12 +137,13 @@ For contributors, add a sensor to `PcSensors.List` with its local reader. Regist
 - **PC RGB** is provided by [SimpleSyncRGB](https://github.com/Bin2hellnbak/SimpleSyncRGB/releases/latest). Install it and start it alongside DeskLink, then enable **RGB → Control SimpleSyncRGB**. Use the new app to choose devices, colours, brightness and effects. The existing Home Assistant PC RGB light, pairing and saved settings carry over from DeskLink 2.22.3. Existing DeskLink Aura services remain compatible. iCUE may ask for permission for SimpleSyncRGB.
 - Media player follows the active Windows system media session. Use **Audio output** to select an active Windows playback device, even while idle. DeskLink listens for Windows changes and refreshes periodically as a fallback. This changes the console and multimedia defaults, leaving the separate communications role alone. Apps pinned to a specific device may keep using it. Windows switching uses the undocumented IPolicyConfig interface. The volume slider, 5% steps and mute affect the default Windows multimedia output, including other apps, even when idle. Play, pause, stop, previous, next, seek, shuffle and repeat depend on the application. Track artwork is fetched on demand over authenticated HTTPS (JPEG or PNG up to 2 MiB). There is no streaming or application launching.
 
-- **RGB Follow Windows accent colour** is a Home Assistant switch for SimpleSyncRGB 1.4 or newer. The switch is off by default. Disable **RGB → Follow Windows accent colour** in DeskLink to keep this setting local. Accent changes use **RGB effect fade time** on supported devices. If you still see the previous switch name, reload the DeskLink integration once. Custom entity names are preserved.
+- Choose **Follow Windows accent colour** or **Follow monitor colour** from the existing **PC RGB** effect list with SimpleSyncRGB 1.5 and DeskLink 2.27 or later. Update DeskLink in HACS and restart Home Assistant. Keep your existing pairing and light. The previous accent switch is retired. Automations that used the switch can call `light.turn_on` with `effect: Follow Windows accent colour`, or select **Solid** to stop following. Disable **RGB → Follow effects** in DeskLink to keep both choices local.
+- Monitor sync uses vendor drivers and a separate fast fade. SimpleSyncRGB processes the primary display locally. Home Assistant receives the mode, brightness and saved base colour. Screen images and sampled colours stay on the PC.
 - **RGB effect fade time** is a Home Assistant number entity for SimpleSyncRGB 1.1 or newer. Update DeskLink and the HACS integration to 2.24, then restart Home Assistant. Change the duration in either app from 0 to 5 seconds in 0.05 s steps. Zero means instant. Disable **RGB → RGB effect fade time** in DeskLink to keep this setting local. SimpleSyncRGB saves the value, including when DeskLink is closed. Lock and suspend fade-outs are capped at 0.4 s.
 
 ### RGB dashboard card
 
-Home Assistant uses fixed sections on the device page. To group the three controls on a dashboard, add an **Entities** card titled **RGB**, turn off the header toggle and choose the three entities from your PC. For the YAML editor, replace the example IDs below with your actual entity IDs. Existing installations can retain older IDs after a rename.
+Home Assistant uses fixed sections on the device page. To group the light and fade slider on a dashboard, add an **Entities** card titled **RGB**, turn off the header toggle and choose both entities from your PC. For the YAML editor, replace the example IDs below with your actual entity IDs. Existing installations can retain older IDs after a rename.
 
 ```yaml
 type: entities
@@ -153,8 +154,6 @@ entities:
     name: PC RGB
   - entity: number.my_pc_rgb_effect_fade_time
     name: RGB effect fade time
-  - entity: switch.my_pc_rgb_follow_windows_accent_colour
-    name: RGB Follow Windows accent colour
 ```
 
 ### Upgrading RGB
