@@ -7,7 +7,7 @@ namespace DeskLink;
 sealed class TrayMenu : IDisposable
 {
     public const uint Open=1, Exit=2;
-    const uint FirstProfile=3, Separator=0x800, Grayed=1, Checked=8;
+    const uint FirstProfile=3, Popup=0x10, Grayed=1, Checked=8;
     [DllImport("user32")] static extern nint CreatePopupMenu();
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool AppendMenu(nint menu,uint flags,nuint command,string text);
     [DllImport("user32")] static extern bool DestroyMenu(nint menu);
@@ -20,19 +20,27 @@ sealed class TrayMenu : IDisposable
         Handle=CreatePopupMenu();
         if(Handle==0) return;
         AppendMenu(Handle,0,Open,"Open app");
-        if(profiles is {Options.Length:>0}){
+        if(profiles is {Options.Length:>0} && AddProfiles(profiles,switching))
             this.profiles=switching ? null : profiles;
-            AppendMenu(Handle,Separator,0,"");
-            AppendMenu(Handle,Grayed,0,switching ? "Switching display…" : "Display profiles");
-            for(uint i=0;i<profiles.Options.Length;i++){
-                var name=profiles.Options[i];
-                uint flags=name==profiles.Current ? Checked : 0;
-                if(switching || !profiles.Online) flags|=Grayed;
-                AppendMenu(Handle,flags,FirstProfile+i,name.Replace("&","&&"));
-            }
-            AppendMenu(Handle,Separator,0,"");
-        }
         AppendMenu(Handle,0,Exit,"Exit");
+    }
+
+    bool AddProfiles(ProfileState state,bool switching)
+    {
+        var submenu=CreatePopupMenu();
+        if(submenu==0) return false;
+        // Once attached, Windows destroys the submenu with its parent.
+        if(!AppendMenu(Handle,Popup,(nuint)submenu,"Display profiles")){
+            DestroyMenu(submenu);
+            return false;
+        }
+        for(uint i=0;i<state.Options.Length;i++){
+            var name=state.Options[i];
+            uint flags=name==state.Current ? Checked : 0;
+            if(switching || !state.Online) flags|=Grayed;
+            AppendMenu(submenu,flags,FirstProfile+i,name.Replace("&","&&"));
+        }
+        return true;
     }
 
     public string? Selection(uint command)
